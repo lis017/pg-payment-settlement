@@ -3,7 +3,12 @@ package com.toss.cashback.correctness;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
+import com.toss.cashback.domain.payment.dto.request.PaymentRequest;
+import com.toss.cashback.domain.payment.entity.PaymentIdempotency;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
+import com.toss.cashback.domain.payment.repository.PaymentIdempotencyRepository;
+import com.toss.cashback.domain.payment.service.PaymentFacade;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryResult;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryTriggerType;
@@ -73,6 +78,8 @@ class RecoveryConcurrencyIntegrationTest {
     }
 
     @Autowired private PostProcessRecoveryScheduler scheduler;
+    @Autowired private PaymentIdempotencyRepository idempotencies;
+    @Autowired private PaymentFacade paymentFacade;
     @Autowired private TestRestTemplate http;
     @Autowired private PaymentService paymentService;
     @Autowired private ExternalBankService bank;
@@ -248,6 +255,17 @@ class RecoveryConcurrencyIntegrationTest {
     }
 
     private void assertRecoveredOnce(Fixture fixture) {
+        PaymentRequest request = new PaymentRequest();
+        ReflectionTestUtils.setField(request, "idempotencyKey", fixture.key());
+        ReflectionTestUtils.setField(request, "fromAccountId", fixture.buyerId());
+        ReflectionTestUtils.setField(request, "toAccountId", fixture.merchantId());
+        ReflectionTestUtils.setField(request, "amount", GROSS);
+        var originalIntent = idempotencies.findByIdempotencyKeyAndExpiresAtAfter(
+                fixture.key(), java.time.LocalDateTime.now()).orElseThrow();
+        assertThat(originalIntent.isCompleted()).isTrue();
+        assertThat(originalIntent.getTransactionId()).isEqualTo(fixture.transactionId());
+        assertThat(paymentFacade.processPayment(request).getTransactionId()).isEqualTo(fixture.transactionId());
+        assertThat(payments.findByFromAccountIdOrderByCreatedAtDesc(fixture.buyerId())).hasSize(1);
         assertAll(
                 () -> assertThat(payments.findById(fixture.transactionId()).orElseThrow().getStatus())
                         .isEqualTo(PaymentStatus.PENDING_SETTLEMENT),
@@ -261,10 +279,12 @@ class RecoveryConcurrencyIntegrationTest {
         long buyer = account(990_000L);
         long virtual = account(GROSS);
         long merchant = account(0);
-        PaymentTransaction tx = new PaymentTransaction(buyer, merchant, virtual, GROSS);
+        String key = UUID.randomUUID().toString();
+        var intent = idempotencies.saveAndFlush(PaymentIdempotency.createProcessing(key, buyer, merchant, GROSS));
+        PaymentTransaction tx = new PaymentTransaction(buyer, merchant, virtual, GROSS, intent.getBankReference());
         tx.markPostProcessFailed("Synthetic failure after buyer transfer");
         long transactionId = payments.saveAndFlush(tx).getId();
-        return new Fixture(buyer, virtual, merchant, transactionId);
+        return new Fixture(buyer, virtual, merchant, transactionId, key);
     }
 
     private long account(long balance) {
@@ -276,5 +296,5 @@ class RecoveryConcurrencyIntegrationTest {
         return accounts.findById(accountId).orElseThrow().getBalance();
     }
 
-    private record Fixture(long buyerId, long virtualId, long merchantId, long transactionId) {}
+    private record Fixture(long buyerId, long virtualId, long merchantId, long transactionId, String key) {}
 }

@@ -33,6 +33,10 @@ import java.util.Optional;
 public interface PaymentIdempotencyRepository extends JpaRepository<PaymentIdempotency, Long> {
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from PaymentIdempotency p where p.bankReference = :reference")
+    Optional<PaymentIdempotency> findByBankReferenceForUpdate(@Param("reference") String reference);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from PaymentIdempotency p where p.id = :id")
     Optional<PaymentIdempotency> findByIdForUpdate(Long id);
 
