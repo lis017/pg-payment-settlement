@@ -8,6 +8,8 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.math.BigInteger;
+
 // ======= [4번] 계좌 엔티티 =======
 /**
  * =====================================================================
@@ -75,7 +77,25 @@ public class Account {
     // =====================================================================
     public void deposit(Long amount) {
         validatePositiveAmount(amount);
-        this.balance += amount;                                 // Dirty Checking → 자동 UPDATE
+        this.balance = Math.addExact(this.balance, amount);
+    }
+
+    /** Moves funds while the caller holds both account row locks in the same transaction. */
+    public void transferTo(Account recipient, Long amount) {
+        if (this == recipient) {
+            throw new CustomException(ErrorCode.SAME_ACCOUNT_TRANSFER);
+        }
+
+        BigInteger originalTotal = combinedBalance(recipient);
+        withdraw(amount);
+        recipient.deposit(amount);
+        if (!originalTotal.equals(combinedBalance(recipient))) {
+            throw new IllegalStateException("Combined account balance changed during transfer");
+        }
+    }
+
+    private BigInteger combinedBalance(Account recipient) {
+        return BigInteger.valueOf(balance).add(BigInteger.valueOf(recipient.balance));
     }
 
     private void validatePositiveAmount(Long amount) {

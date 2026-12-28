@@ -83,8 +83,7 @@ public class PartialRefundService {
                 .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
         Account buyer = buyerId < pgId ? first : second;
         Account pg = buyerId < pgId ? second : first;
-        pg.withdraw(amount);
-        buyer.deposit(amount);
+        pg.transferTo(buyer, amount);
 
         boolean deferred = settlement.getPayoutAmount() != null || settlement.getStatus() == SettlementStatus.SETTLED;
         return refunds.save(new PartialRefund(paymentId, settlement.getId(), settlement.getMerchantAccountId(),

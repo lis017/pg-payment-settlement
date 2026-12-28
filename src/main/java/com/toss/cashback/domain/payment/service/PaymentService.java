@@ -97,8 +97,7 @@ public class PaymentService {
                         }
                     }
 
-                    buyer.withdraw(amount);             // 잔액 부족 시 예외 → 트랜잭션 롤백
-                    virtualAccount.deposit(amount);     // 가상계좌에 보관 (Dirty Checking → 자동 UPDATE)
+                    buyer.transferTo(virtualAccount, amount);
 
                     // PaymentTransaction: 구매자(A) → 가맹점(B) 결제 의도 기록 (자금은 C에 보관 중)
                     PaymentTransaction transaction = PaymentTransaction.builder()

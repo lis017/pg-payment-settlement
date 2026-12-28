@@ -19,10 +19,14 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -30,7 +34,10 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -55,7 +62,8 @@ class PartialRefundIntegrationTest {
     @Autowired private SettlementRepository settlementRecords;
     @Autowired private SettlementScheduler scheduler;
     @Autowired private PaymentTransactionRepository payments;
-    @Autowired private AccountRepository accounts;
+    @Autowired private JdbcTemplate db;
+    @SpyBean private AccountRepository accounts;
     @MockBean private ExternalBankService bank;
 
     @BeforeEach
@@ -69,6 +77,7 @@ class PartialRefundIntegrationTest {
         long merchant = account(0);
         long virtual = account(100_000);
         Fixture payment = createPayment(10_000, virtual, merchant);
+        BigDecimal openingTotal = totalBalance();
 
         PartialRefund first = refunds.refund(payment.paymentId(), "first", 2_500);
         assertThat(refunds.refund(payment.paymentId(), "first", 2_500).getId()).isEqualTo(first.getId());
@@ -79,6 +88,7 @@ class PartialRefundIntegrationTest {
         assertThat(first.getMerchantAmount() + second.getMerchantAmount()).isEqualTo(4_808);
         assertThat(first.getFeeAmount() + second.getFeeAmount()).isEqualTo(175);
         assertThat(first.getVatAmount() + second.getVatAmount()).isEqualTo(17);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
 
         scheduler.runDailySettlement();
 
@@ -90,6 +100,49 @@ class PartialRefundIntegrationTest {
         assertThat(settled.getNetAmount()).isEqualTo(9_615);
         assertThat(settled.getPayoutAmount()).isEqualTo(4_807);
         assertThat(payments.findById(payment.paymentId()).orElseThrow().getAmount()).isEqualTo(10_000);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+    }
+
+    @Test
+    void refundAllowsPairTotalAboveLongMaxAndRollsBackAnOverflowingCredit() {
+        long virtual = account(100_000);
+        Fixture payment = createPayment(10_000, virtual, account(0), LocalDate.now().plusDays(1));
+        db.update("update accounts set balance = ? where id = ?", Long.MAX_VALUE - 2_500, payment.buyerId());
+        BigDecimal openingTotal = totalBalance();
+
+        refunds.refund(payment.paymentId(), "exact-maximum", 2_500);
+        assertThat(balance(payment.buyerId())).isEqualTo(Long.MAX_VALUE);
+        assertThat(balance(virtual)).isEqualTo(97_500);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+
+        assertThatThrownBy(() -> refunds.refund(payment.paymentId(), "overflow", 1))
+                .isInstanceOfSatisfying(CustomException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INTERNAL_SERVER_ERROR));
+        assertThat(balance(payment.buyerId())).isEqualTo(Long.MAX_VALUE);
+        assertThat(balance(virtual)).isEqualTo(97_500);
+        assertThat(refundRecords.findByPaymentId(payment.paymentId())).hasSize(1);
+        assertThat(settlement(payment).getStatus()).isEqualTo(SettlementStatus.PENDING);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+    }
+
+    @Test
+    void refundRollsBackTheDebitAndRefundRecordWhenCreditIsMissing() {
+        long virtual = account(100_000);
+        Fixture payment = createPayment(10_000, virtual, account(0), LocalDate.now().plusDays(1));
+        BigDecimal openingTotal = totalBalance();
+        Account buyerWithMissingCredit = spy(accounts.findById(payment.buyerId()).orElseThrow());
+        doNothing().when(buyerWithMissingCredit).deposit(2_500L);
+        doReturn(Optional.of(buyerWithMissingCredit)).when(accounts).findByIdForUpdate(payment.buyerId());
+
+        assertThatThrownBy(() -> refunds.refund(payment.paymentId(), "missing-credit", 2_500))
+                .isInstanceOfSatisfying(CustomException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.INTERNAL_SERVER_ERROR));
+        verify(buyerWithMissingCredit).deposit(2_500L);
+        assertThat(balance(virtual)).isEqualTo(100_000);
+        assertThat(balance(payment.buyerId())).isEqualTo(990_000);
+        assertThat(refundRecords.findByPaymentId(payment.paymentId())).isEmpty();
+        assertThat(settlement(payment).getStatus()).isEqualTo(SettlementStatus.PENDING);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
     }
 
     @Test
@@ -177,12 +230,16 @@ class PartialRefundIntegrationTest {
     }
 
     private Fixture createPayment(long gross, long virtual, long merchant) {
+        return createPayment(gross, virtual, merchant, LocalDate.now());
+    }
+
+    private Fixture createPayment(long gross, long virtual, long merchant, LocalDate dueDate) {
         long buyer = account(1_000_000 - gross);
         PaymentTransaction payment = new PaymentTransaction(buyer, merchant, virtual, gross);
         payment.markPendingSettlement();
         long id = payments.saveAndFlush(payment).getId();
         var settlement = settlements.createSettlementRecord(id, virtual, merchant, gross);
-        ReflectionTestUtils.setField(settlement, "expectedSettlementDate", LocalDate.now());
+        ReflectionTestUtils.setField(settlement, "expectedSettlementDate", dueDate);
         settlementRecords.saveAndFlush(settlement);
         return new Fixture(buyer, id, settlement.getId());
     }
@@ -194,6 +251,10 @@ class PartialRefundIntegrationTest {
 
     private long balance(long account) {
         return accounts.findById(account).orElseThrow().getBalance();
+    }
+
+    private BigDecimal totalBalance() {
+        return db.queryForObject("select coalesce(sum(balance), 0) from accounts", BigDecimal.class);
     }
 
     private SettlementRecord settlement(Fixture fixture) {
