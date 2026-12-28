@@ -45,6 +45,12 @@ public interface SettlementRepository extends JpaRepository<SettlementRecord, Lo
     int recordFailureIfStatus(@Param("id") Long id, @Param("status") SettlementStatus status,
                               @Param("reason") String reason);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select record from SettlementRecord record where record.paymentTransactionId = :paymentId")
+    Optional<SettlementRecord> findByPaymentTransactionIdForUpdate(@Param("paymentId") long paymentId);
+
+    boolean existsByIdAndStatus(long id, SettlementStatus status);
+
     /** 특정 결제 트랜잭션의 정산 레코드 조회 (결제-정산 연결 확인용) */
     List<SettlementRecord> findByPaymentTransactionId(Long paymentTransactionId);
 }

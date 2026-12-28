@@ -95,6 +95,9 @@ public class SettlementRecord {
     @Column(length = 500)
     private String failureReason;           // 마지막 실패 사유 (재시도 시 덮어씀)
 
+    @Column
+    private Long payoutAmount;  // Amount reserved before external approval, including any offsets.
+
     private LocalDateTime settledAt;        // 정산 완료 시각
 
     @CreationTimestamp
@@ -128,6 +131,13 @@ public class SettlementRecord {
     public void holdForPayoutReview() {
         status = SettlementStatus.REVIEW;
         failureReason = "PAYOUT_APPROVAL_MISMATCH";
+    }
+
+    public void reservePayout(long amount) {
+        if (payoutAmount != null || amount < 0 || amount > netAmount) {
+            throw new IllegalStateException("Invalid payout reservation");
+        }
+        payoutAmount = amount;
     }
 
     /** 정산 완료 처리 (가맹점 입금 확인 후 호출) */

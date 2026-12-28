@@ -37,6 +37,8 @@ public enum ErrorCode {
             "동일한 멱등성 키로 다른 요청 내용이 전송되었습니다. 키를 새로 생성하거나 동일한 요청 내용을 사용하세요"),
 
     PAYMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "P003", "결제 내역을 찾을 수 없습니다"),
+    PAYMENT_NOT_REFUNDABLE(HttpStatus.CONFLICT, "P004", "현재 상태에서는 결제를 취소할 수 없습니다"),
+    REFUND_AMOUNT_EXCEEDED(HttpStatus.BAD_REQUEST, "P005", "남은 취소 가능 금액을 초과했습니다"),
 
     RECOVERY_APPROVAL_NOT_FOUND(HttpStatus.NOT_FOUND, "R001", "복구 승인 요청을 찾을 수 없습니다"),
     RECOVERY_APPROVAL_CONFLICT(HttpStatus.CONFLICT, "R002", "이 결제에는 해당 복구 요청을 등록할 수 없습니다"),
