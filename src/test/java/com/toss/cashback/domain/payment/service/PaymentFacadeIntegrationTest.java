@@ -130,7 +130,7 @@ class PaymentFacadeIntegrationTest {
         }).when(redissonLockService).executeWithMultiLock(anyList(), anyLong(), anyLong(), any(Callable.class));
 
         // 기본값: 외부 API 승인 성공 (각 테스트에서 필요 시 override)
-        doNothing().when(externalBankService).approve(anyLong(), anyLong());
+        when(externalBankService.approve(anyString(), anyLong(), anyLong())).thenReturn(null);
 
         // @SpyBean 이전 테스트의 stub 초기화 (실패 주입 stub이 다음 테스트로 누출 방지)
         Mockito.reset(settlementService);
@@ -208,8 +208,8 @@ class PaymentFacadeIntegrationTest {
     @Test
     @DisplayName("[원자성] 외부 승인 실패 → 잔액 미변경 + 멱등성 레코드 삭제 (재시도 허용)")
     void externalApprovalFail_noDbChanges_idempotencyDeleted() {
-        doThrow(new CustomException(ErrorCode.EXTERNAL_BANK_TIMEOUT))
-                .when(externalBankService).approve(anyLong(), anyLong());
+        doThrow(new CustomException(ErrorCode.EXTERNAL_BANK_REJECTED))
+                .when(externalBankService).approve(anyString(), anyLong(), anyLong());
 
         String idempotencyKey = UUID.randomUUID().toString();
         PaymentRequest request = buildRequest(idempotencyKey, buyerAccountId, merchantAccountId, 100_000L);
@@ -373,7 +373,7 @@ class PaymentFacadeIntegrationTest {
 
         // [2] SpyBean 초기화 → 이후 복구 시 정산 레코드 실제 생성 가능
         Mockito.reset(settlementService);
-        doNothing().when(externalBankService).approve(anyLong(), anyLong());
+        when(externalBankService.approve(anyString(), anyLong(), anyLong())).thenReturn(null);
 
         Long txId = transactionRepository.findByFromAccountIdOrderByCreatedAtDesc(buyerAccountId)
                 .get(0).getId();
@@ -414,7 +414,7 @@ class PaymentFacadeIntegrationTest {
                 .isInstanceOf(CustomException.class);
 
         Mockito.reset(settlementService);
-        doNothing().when(externalBankService).approve(anyLong(), anyLong());
+        when(externalBankService.approve(anyString(), anyLong(), anyLong())).thenReturn(null);
 
         Long txId = transactionRepository.findByFromAccountIdOrderByCreatedAtDesc(buyerAccountId)
                 .get(0).getId();

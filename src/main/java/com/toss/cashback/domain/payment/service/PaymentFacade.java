@@ -41,7 +41,7 @@ import java.time.LocalDateTime;
  * 멱등성 처리 전략:
  * - 결제 시작 전 PROCESSING 상태로 선등록 (unique constraint로 동시 중복 요청 차단)
  * - 처리 완료 후 COMPLETED로 업데이트
- * - 외부 API 실패(STEP 1): 레코드 삭제 → 같은 키로 재시도 허용
+ * - 외부 승인 확정 거절 또는 호출 차단: 레코드 삭제 → 같은 키로 재시도 허용
  * - 외부 API 성공 후 후처리 실패(STEP 2~4): 레코드 PROCESSING 유지 → 자동 재시도 차단
  *   (이유: 은행은 이미 출금 처리했을 수 있어 동일 키로 재결제 시 이중 청구 위험)
  */
@@ -99,12 +99,15 @@ public class PaymentFacade {
         }
 
         // STEP 1: 외부 은행 승인 (구매자 계좌 출금 승인 - DB 커넥션 미점유 상태)
-        // 승인 전 DB 미변경 → 실패 시 원복할 것 없음
+        // 승인 결과가 불확실하면 기존 은행 참조와 PROCESSING 의도를 보존합니다.
         try {
-            externalBankService.approve(request.getFromAccountId(), request.getAmount());
+            externalBankService.approve(idempotencyRecord.getBankReference(), request.getFromAccountId(), request.getAmount());
             log.info("[STEP 1 완료] 구매자 출금 승인 - from={}", request.getFromAccountId());
         } catch (CustomException e) {
-            idempotencyRepository.delete(idempotencyRecord);
+            if (e.getErrorCode() == ErrorCode.EXTERNAL_BANK_REJECTED
+                    || e.getErrorCode() == ErrorCode.CIRCUIT_BREAKER_OPEN) {
+                idempotencyRepository.delete(idempotencyRecord);
+            }
             log.error("[STEP 1 실패] 구매자 출금 승인 실패 - {}", e.getMessage());
             throw e;
         }
@@ -117,7 +120,7 @@ public class PaymentFacade {
                     request.getFromAccountId(),
                     request.getToAccountId(),     // 가맹점 B (정산 수신처, 기록용)
                     virtualAccountId,              // 가상계좌 C (실제 자금 이동 대상)
-                    request.getAmount());
+                    request.getAmount(), idempotencyRecord.getBankReference());
             log.info("[STEP 2 완료] 가상계좌 보관 - txId={}", transactionId);
         } catch (Exception e) {
             // [긴급] 외부 은행 승인은 완료됐으나 DB 이체 실패 → 자금 불일치 가능성

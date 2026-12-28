@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
 import java.util.Objects;
+import java.util.UUID;
 
 // ======= [5번] 멱등성 레코드 엔티티 =======
 // 24시간 이후 동일 idempotencyKey로 재요청하면 새 결제로 처리됨에 주의
@@ -55,6 +56,9 @@ public class PaymentIdempotency {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(unique = true, length = 80, updatable = false)
+    private String bankReference;
+
     @Column(nullable = false, unique = true, length = 100)
     private String idempotencyKey;          // 클라이언트가 보낸 고유 키 (UUID 권장)
 
@@ -98,6 +102,7 @@ public class PaymentIdempotency {
                                                        Long amount) {
         PaymentIdempotency record = new PaymentIdempotency();
         record.idempotencyKey = idempotencyKey;
+        record.bankReference = "payment:" + UUID.randomUUID();
         record.status = IdempotencyStatus.PROCESSING;
         record.requestFromAccountId = fromAccountId;
         record.requestToAccountId = toAccountId;
