@@ -38,6 +38,10 @@ public enum ErrorCode {
 
     PAYMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "P003", "결제 내역을 찾을 수 없습니다"),
 
+    RECOVERY_APPROVAL_NOT_FOUND(HttpStatus.NOT_FOUND, "R001", "복구 승인 요청을 찾을 수 없습니다"),
+    RECOVERY_APPROVAL_CONFLICT(HttpStatus.CONFLICT, "R002", "이 결제에는 해당 복구 요청을 등록할 수 없습니다"),
+    RECOVERY_APPROVER_FORBIDDEN(HttpStatus.FORBIDDEN, "R003", "이 복구 요청을 승인할 수 없습니다"),
+
     // ======================== CB: 서킷 브레이커 에러 ========================
     // 외부 은행 API가 반복 실패 → 서킷 Open 상태 → 즉시 차단 (불필요한 재시도 방지)
     CIRCUIT_BREAKER_OPEN(HttpStatus.SERVICE_UNAVAILABLE, "CB001", "외부 은행 서비스가 일시적으로 차단되었습니다. 잠시 후 다시 시도해주세요"),

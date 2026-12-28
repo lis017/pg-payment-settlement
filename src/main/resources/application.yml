@@ -85,6 +85,9 @@ webhook:
 
 # ======================== 결제 설정 ========================
 cashback:
+  admin:
+    require-https: true
+    operators: []      # 관리 계정과 BCrypt 해시는 배포 환경에서 주입
   external-bank:
     simulate-delay: false   # [테스트용] true로 변경 시 외부 은행 API 5초 지연 → 타임아웃 발동
     simulate-error: false   # [테스트용] true로 변경 시 외부 은행 API 에러 발동
