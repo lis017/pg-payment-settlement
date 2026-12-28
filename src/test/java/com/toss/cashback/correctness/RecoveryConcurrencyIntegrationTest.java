@@ -9,14 +9,19 @@ import com.toss.cashback.domain.payment.recovery.entity.RecoveryTriggerType;
 import com.toss.cashback.domain.payment.recovery.repository.RecoveryAttemptRepository;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
 import com.toss.cashback.domain.payment.scheduler.PostProcessRecoveryScheduler;
+import com.toss.cashback.domain.payment.service.PaymentService;
 import com.toss.cashback.domain.settlement.repository.SettlementRepository;
 import com.toss.cashback.domain.settlement.service.SettlementService;
+import com.toss.cashback.infrastructure.api.ExternalBankService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.http.HttpStatus;
 
 import java.util.UUID;
@@ -36,7 +41,9 @@ import static org.mockito.Mockito.doAnswer;
         "spring.datasource.password=${PG_RECOVERY_RACE_MYSQL_PASSWORD}",
         "spring.jpa.hibernate.ddl-auto=update",
         "redis.host=127.0.0.1",
-        "redis.port=${PG_RECOVERY_RACE_REDIS_PORT:16383}"
+        "redis.port=${PG_RECOVERY_RACE_REDIS_PORT:16383}",
+        "lock.account.wait-seconds=15",
+        "lock.account.lease-seconds=2"
 })
 class RecoveryConcurrencyIntegrationTest {
 
@@ -44,7 +51,10 @@ class RecoveryConcurrencyIntegrationTest {
 
     @Autowired private PostProcessRecoveryScheduler scheduler;
     @Autowired private TestRestTemplate http;
-    @Autowired private AccountRepository accounts;
+    @Autowired private PaymentService paymentService;
+    @Autowired private ExternalBankService bank;
+    @PersistenceContext private EntityManager entityManager;
+    @SpyBean private AccountRepository accounts;
     @Autowired private PaymentTransactionRepository payments;
     @Autowired private RecoveryAttemptRepository attempts;
     @Autowired private SettlementRepository settlements;
@@ -130,6 +140,59 @@ class RecoveryConcurrencyIntegrationTest {
         assertThat(attempts.findByPaymentTransactionIdOrderByAttemptedAtDesc(fixture.transactionId()))
                 .extracting(attempt -> attempt.getResult())
                 .containsExactlyInAnyOrder(RecoveryResult.FAILED, RecoveryResult.SUCCESS);
+    }
+
+    @Test
+    void sameApprovalReturnsOneTransferAfterRedisLeaseExpires() throws Exception {
+        long buyer = account(1_000_000L);
+        long virtual = account(0L);
+        long merchant = account(0L);
+        String reference = "payment:" + UUID.randomUUID();
+        bank.approve(reference, buyer, GROSS);
+
+        var firstHasDatabaseLock = new CountDownLatch(1);
+        var allowFirstToCommit = new CountDownLatch(1);
+        var secondReachedDatabase = new CountDownLatch(1);
+        var firstLockCalls = new AtomicInteger();
+        var accountQueries = new JpaRepositoryFactory(entityManager).getRepository(AccountRepository.class);
+        doAnswer(invocation -> {
+            boolean first = firstLockCalls.incrementAndGet() == 1;
+            if (!first) {
+                secondReachedDatabase.countDown();
+            }
+
+            var lockedAccount = accountQueries.findByIdForUpdate(buyer);
+            if (first) {
+                firstHasDatabaseLock.countDown();
+                assertThat(allowFirstToCommit.await(15, TimeUnit.SECONDS)).isTrue();
+            }
+            return lockedAccount;
+        }).when(accounts).findByIdForUpdate(buyer);
+
+        var workers = Executors.newFixedThreadPool(2);
+        Long transactionId;
+        try {
+            var first = workers.submit(() -> paymentService.executeTransfer(buyer, merchant, virtual, GROSS, reference));
+            assertThat(firstHasDatabaseLock.await(10, TimeUnit.SECONDS)).isTrue();
+            var second = workers.submit(() -> paymentService.executeTransfer(buyer, merchant, virtual, GROSS, reference));
+            try {
+                assertThat(secondReachedDatabase.await(10, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                allowFirstToCommit.countDown();
+            }
+            transactionId = first.get(15, TimeUnit.SECONDS);
+            assertThat(second.get(15, TimeUnit.SECONDS)).isEqualTo(transactionId);
+        } finally {
+            allowFirstToCommit.countDown();
+            workers.shutdownNow();
+        }
+
+        assertAll(
+                () -> assertThat(balance(buyer)).isEqualTo(990_000L),
+                () -> assertThat(balance(virtual)).isEqualTo(GROSS),
+                () -> assertThat(balance(merchant)).isZero(),
+                () -> assertThat(payments.findByBankReference(reference).orElseThrow().getId()).isEqualTo(transactionId),
+                () -> assertThat(payments.findByFromAccountIdOrderByCreatedAtDesc(buyer)).hasSize(1));
     }
 
     private void assertRecoveredOnce(Fixture fixture) {
