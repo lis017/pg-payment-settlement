@@ -84,6 +84,81 @@ class FinancialCorrectnessIntegrationTest {
     }
 
     @Test
+    void httpPaymentAndPayoutPreserveTheBalanceOfAllAccounts() {
+        var fixture = new FinancialScenarioFixtures(accounts, policies);
+        long virtual = accounts.findByAccountNumber("TOSS-VIRTUAL-001").orElseThrow().getId();
+        long openingVirtual = balance(virtual);
+        long unrelated = fixture.buyer();
+        Purchase purchase = fixture.purchase(fixture.buyer(), fixture.merchant(true), 0);
+        BigDecimal openingTotal = totalBalance();
+
+        long transactionId = assertSuccess(purchase, send(purchase));
+        assertHeld(purchase, transactionId, virtual);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+        assertThat(assertSuccess(purchase, send(purchase))).isEqualTo(transactionId);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+
+        settlementScheduler.runDailySettlement();
+        assertAfterSettlement(Map.of(purchase, transactionId), virtual);
+        assertThat(balance(purchase.buyer())).isEqualTo(OPENING_BALANCE - purchase.amounts().gross());
+        assertThat(balance(purchase.merchant().accountId())).isEqualTo(purchase.amounts().net());
+        assertThat(balance(virtual)).isEqualTo(openingVirtual + purchase.amounts().fee() + purchase.amounts().vat());
+        assertThat(balance(unrelated)).isEqualTo(OPENING_BALANCE);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+        System.out.printf("FUNDS_CONSERVATION payment=1 payout=1 duplicate=1 totalDeltaWon=%s fee=%d vat=%d%n",
+                totalBalance().subtract(openingTotal).toPlainString(), purchase.amounts().fee(), purchase.amounts().vat());
+    }
+
+    @Test
+    void paymentAndPayoutOverflowRollBackAndRecoverWithOneApprovalEach() {
+        var fixture = new FinancialScenarioFixtures(accounts, policies);
+        long virtual = accounts.findByAccountNumber("TOSS-VIRTUAL-001").orElseThrow().getId();
+        Purchase purchase = fixture.purchase(fixture.buyer(), fixture.merchant(true), 0);
+        long merchant = purchase.merchant().accountId();
+        long openingVirtual = balance(virtual);
+        try {
+            setBalance(virtual, Long.MAX_VALUE);
+            BigDecimal totalBeforeFailure = totalBalance();
+            assertError(send(purchase), ErrorCode.INTERNAL_SERVER_ERROR);
+            assertThat(balance(purchase.buyer())).isEqualTo(OPENING_BALANCE);
+            assertThat(balance(virtual)).isEqualTo(Long.MAX_VALUE);
+            assertThat(txCount(purchase.buyer())).isZero();
+            assertThat(keyState(purchase)).isEqualTo("PROCESSING");
+            assertApproval(bankReference(purchase), purchase.buyer(), purchase.amounts().gross());
+            assertThat(totalBalance()).isEqualByComparingTo(totalBeforeFailure);
+        } finally {
+            setBalance(virtual, openingVirtual);
+        }
+
+        BigDecimal openingTotal = totalBalance();
+        recovery.recoverStalePayments();
+        long transactionId = assertSuccess(purchase, send(purchase));
+        assertHeld(purchase, transactionId, virtual);
+        long settlementId = assertSettlement(purchase, transactionId, virtual, false);
+        assertThat(approvalCount(purchase.buyer())).isEqualTo(1);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+
+        try {
+            setBalance(merchant, Long.MAX_VALUE);
+            BigDecimal totalBeforeFailure = totalBalance();
+            settlementScheduler.runDailySettlement();
+            assertHeld(purchase, transactionId, virtual);
+            assertThat(balance(merchant)).isEqualTo(Long.MAX_VALUE);
+            assertThat(balance(virtual)).isEqualTo(openingVirtual + purchase.amounts().gross());
+            assertThat(totalBalance()).isEqualByComparingTo(totalBeforeFailure);
+            assertApproval("settlement:" + settlementId, merchant, purchase.amounts().net());
+        } finally {
+            setBalance(merchant, 0);
+        }
+
+        settlementScheduler.runDailySettlement();
+        assertAfterSettlement(Map.of(purchase, transactionId), virtual);
+        assertThat(balance(merchant)).isEqualTo(purchase.amounts().net());
+        assertThat(approvalCount(merchant)).isEqualTo(1);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
+    }
+
+    @Test
     void moneyAndLedgersAgreeAfterMixedHttpPaymentsRecoveryAndSettlement() throws Exception {
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(5_000);
@@ -133,9 +208,11 @@ class FinancialCorrectnessIntegrationTest {
         List<Callable<Attempt>> work = new ArrayList<>(openingDuplicateWave);
         work.addAll(mixedWork);
 
+        BigDecimal openingTotal = totalBalance();
         Map<Purchase, List<Attempt>> result = runConcurrent(work).stream()
                 .collect(Collectors.groupingBy(Attempt::purchase));
         assertThat(result).hasSize(UNIQUE_PURCHASES + REPEATED_PURCHASES + 2);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
 
         Map<Purchase, Long> completed = new LinkedHashMap<>();
         completed.put(normal, normalTransaction);
@@ -171,6 +248,7 @@ class FinancialCorrectnessIntegrationTest {
         assertThat(keyState(timedOut)).isEqualTo("COMPLETED");
         long recoveredTransaction = assertSuccess(timedOut, send(timedOut));
         assertThat(bankReference(timedOut)).isEqualTo(ambiguousReference);
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
         completed.put(timedOut, recoveredTransaction);
         assertThat(completed.values()).doesNotHaveDuplicates();
         for (var entry : completed.entrySet()) {
@@ -202,15 +280,17 @@ class FinancialCorrectnessIntegrationTest {
                 dueMerchant, futureMerchant, eligibleNet);
         assertThat(approvalCount(dueMerchant.accountId())).isEqualTo(eligibleCount);
         assertThat(approvalCount(futureMerchant.accountId())).isZero();
+        assertThat(totalBalance()).isEqualByComparingTo(openingTotal);
 
         System.out.printf("FINANCE_CORRECTNESS mixedRequests=%d finished=%d unissued=0 transportFailures=0 "
                         + "additionalPosts=3 parallelism=%d logicalCompleted=%d declaredInFlightDuplicates=%d "
                         + "declined=1 recoveredTimeout=1 unresolved=0 paymentApprovals=%d payoutApprovals=%d "
                         + "payouts=%d futureSettlements=%d gross=%d fee=%d vat=%d merchantNet=%d "
-                        + "virtualBalanceDelta=%d replayPayouts=0%n",
+                        + "virtualBalanceDelta=%d replayPayouts=0 totalDeltaWon=%s%n",
                 work.size(), result.values().stream().mapToInt(List::size).sum(), PARALLEL_REQUESTS,
                 completed.size(), inFlightDuplicates, completed.size(), eligibleCount, eligibleCount,
-                completed.size() - eligibleCount, gross, fee, vat, eligibleNet, gross - eligibleNet);
+                completed.size() - eligibleCount, gross, fee, vat, eligibleNet, gross - eligibleNet,
+                totalBalance().subtract(openingTotal).toPlainString());
     }
 
     private List<Attempt> runConcurrent(List<Callable<Attempt>> work) throws Exception {
@@ -352,6 +432,14 @@ class FinancialCorrectnessIntegrationTest {
 
     private long balance(long account) {
         return number("select balance from accounts where id = ?", account);
+    }
+
+    private void setBalance(long account, long balance) {
+        db.update("update accounts set balance = ? where id = ?", balance, account);
+    }
+
+    private BigDecimal totalBalance() {
+        return db.queryForObject("select coalesce(sum(balance), 0) from accounts", BigDecimal.class);
     }
 
     private String keyState(Purchase purchase) {

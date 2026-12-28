@@ -214,8 +214,7 @@ public class SettlementService {
                 Account merchantAccount = virtualFirst ? second : first;
 
                 if (netAmount > 0) {
-                    virtualAccount.withdraw(netAmount);
-                    merchantAccount.deposit(netAmount);
+                    virtualAccount.transferTo(merchantAccount, netAmount);
                 }
                 record.markSettled();
 

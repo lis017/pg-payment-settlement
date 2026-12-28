@@ -113,6 +113,14 @@ class AccountTest {
     }
 
     @Test
+    void depositRejectsOverflowAndKeepsMaximumBalance() {
+        account.deposit(Long.MAX_VALUE - account.getBalance());
+
+        assertThatThrownBy(() -> account.deposit(1L)).isInstanceOf(ArithmeticException.class);
+        assertThat(account.getBalance()).isEqualTo(Long.MAX_VALUE);
+    }
+
+    @Test
     @DisplayName("입금 - 0원 INVALID_AMOUNT 예외")
     void deposit_fail_zeroAmount() {
         assertThatThrownBy(() -> account.deposit(0L))
