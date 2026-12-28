@@ -16,8 +16,8 @@ import java.util.Optional;
  * =====================================================================
  *
  * 동시성 전략:
- * - 계좌 이체: Redisson MultiLock + Dirty Checking으로 처리 (PaymentService)
- * - 정산 이체: Redisson MultiLock + Dirty Checking으로 처리 (SettlementService)
+ * - 계좌 이체: Redisson MultiLock을 사용하고 DB 잔액 행을 ID 순서로 잠금 (PaymentService)
+ * - 정산 이체: Redisson MultiLock을 사용하고 DB 잔액 행을 ID 순서로 잠금 (SettlementService)
  * =====================================================================
  */
 public interface AccountRepository extends JpaRepository<Account, Long> {

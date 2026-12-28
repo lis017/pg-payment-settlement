@@ -131,9 +131,4 @@ public class SettlementRecord {
         this.settledAt = LocalDateTime.now();
         this.failureReason = null;
     }
-
-    /** 정산 실패 기록 (상태는 PENDING 유지 → 다음 정산 주기 재시도) */
-    public void recordFailure(String reason) {
-        this.failureReason = reason;    // 상태는 PENDING 유지 (자동 재시도)
-    }
 }

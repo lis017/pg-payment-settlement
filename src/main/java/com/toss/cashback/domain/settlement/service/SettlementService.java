@@ -163,8 +163,8 @@ public class SettlementService {
         Long merchantAccountId = recordInfo.getMerchantAccountId();
         Long netAmount = recordInfo.getNetAmount();
 
-        // 가맹점 은행 입금 외부 승인 (DB 커넥션 미점유 상태에서 호출)
-        externalBankService.approve(merchantAccountId, netAmount);
+        // 워커와 재시도 간에 같은 외부 승인 참조를 재사용한다.
+        externalBankService.approve("settlement:" + recordId, merchantAccountId, netAmount);
 
         // 가상계좌 → 가맹점 이체 (분산 락으로 두 계좌 동시 보호)
         List<String> lockKeys = List.of(
@@ -202,11 +202,14 @@ public class SettlementService {
 
                 tx.markSuccess();
 
-                log.info("[정산 완료] settlementId={}, txId={}, net={}",
-                        recordId, record.getPaymentTransactionId(), record.getNetAmount());
                 return true;
             });
-            return Boolean.TRUE.equals(paid);
+            if (Boolean.TRUE.equals(paid)) {
+                log.info("[정산 완료] settlementId={}, txId={}, net={}",
+                        recordId, recordInfo.getPaymentTransactionId(), netAmount);
+                return true;
+            }
+            return false;
         });
     }
 }

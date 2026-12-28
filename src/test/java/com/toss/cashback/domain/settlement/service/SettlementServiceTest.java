@@ -193,7 +193,7 @@ class SettlementServiceTest {
         settlementService.processAllPendingSettlements();
 
         // then: 외부 은행 승인 호출
-        verify(externalBankService).approve(2L, 96_150L);
+        verify(externalBankService).approve("settlement:1", 2L, 96_150L);
 
         // 가상계좌 → 가맹점 이체 (netAmount = 96,150)
         assertThat(virtualAccount.getBalance()).isEqualTo(1_000_000L - 96_150L);
@@ -219,9 +219,8 @@ class SettlementServiceTest {
                 .thenReturn(List.of(record1, record2));
 
         // record1: externalBankService.approve 첫 번째 호출 시 실패
-        doThrow(new RuntimeException("외부 은행 오류"))
-                .doNothing()
-                .when(externalBankService).approve(anyLong(), anyLong());
+        when(externalBankService.approve("settlement:1", 2L, 96_150L))
+                .thenThrow(new RuntimeException("외부 은행 오류"));
 
         // 실패 처리 시 record1.recordFailure() 호출을 위한 findById 모킹
         when(settlementRepository.findById(1L)).thenReturn(Optional.of(record1));
