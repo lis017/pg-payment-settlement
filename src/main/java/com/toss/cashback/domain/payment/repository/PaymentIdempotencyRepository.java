@@ -40,6 +40,6 @@ public interface PaymentIdempotencyRepository extends JpaRepository<PaymentIdemp
      * @return 삭제된 행 수
      */
     @Modifying
-    @Query("DELETE FROM PaymentIdempotency p WHERE p.expiresAt < :now")
+    @Query("DELETE FROM PaymentIdempotency p WHERE p.expiresAt < :now AND p.status = com.toss.cashback.domain.payment.entity.IdempotencyStatus.COMPLETED")
     int deleteExpiredRecords(@Param("now") LocalDateTime now);
 }

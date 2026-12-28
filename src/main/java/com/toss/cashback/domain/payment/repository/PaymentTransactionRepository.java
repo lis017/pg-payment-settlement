@@ -4,7 +4,11 @@ import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import org.springframework.data.domain.Pageable;
+
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 // ======= [5번] 결제 트랜잭션 레포지토리 =======
 /**
@@ -16,6 +20,11 @@ import java.util.List;
  * - COMPENSATED 건만 조회하는 배치로 수동 검토 프로세스 구축 가능
  */
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransaction, Long> {
+
+    Optional<PaymentTransaction> findByBankReference(String bankReference);
+
+    List<PaymentTransaction> findByIdGreaterThanAndBankReferenceIsNotNullAndCreatedAtBeforeOrderById(
+            long id, LocalDateTime cutoff, Pageable page);
 
     /** 특정 계좌의 결제 이력 최신순 조회 (마이페이지, 관리자 페이지용) */
     List<PaymentTransaction> findByFromAccountIdOrderByCreatedAtDesc(Long fromAccountId);

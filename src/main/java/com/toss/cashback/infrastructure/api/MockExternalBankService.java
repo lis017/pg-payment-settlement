@@ -4,7 +4,17 @@ import com.toss.cashback.global.error.CustomException;
 import com.toss.cashback.global.error.ErrorCode;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -24,7 +34,60 @@ import java.util.concurrent.TimeoutException;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class MockExternalBankService implements ExternalBankService {
+
+    private final BankApprovalRepository approvals;
+
+    @Override
+    @CircuitBreaker(name = "externalBankService", fallbackMethod = "keyedApprovalFallback")
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public BankApproval approve(String reference, Long accountId, Long amount) {
+        // The simulated bank commits before answering. A delayed response can therefore time out
+        // even though a subsequent authoritative lookup already returns an approval.
+        BankApproval approval = findApproval(reference).orElseGet(() -> {
+            if (simulateError) {
+                throw new CustomException(ErrorCode.EXTERNAL_BANK_REJECTED);
+            }
+            try {
+                return approvals.saveAndFlush(new BankApproval(reference, accountId, amount));
+            } catch (DataIntegrityViolationException collision) {
+                return findApproval(reference).orElseThrow(() -> collision);
+            }
+        });
+        if (!Objects.equals(approval.getAccountId(), accountId) || !Objects.equals(approval.getAmount(), amount)) {
+            throw new CustomException(ErrorCode.IDEMPOTENCY_REQUEST_MISMATCH);
+        }
+        if (simulateDelay) {
+            try {
+                long delayMillis = TimeUnit.SECONDS.toMillis(SIMULATED_DELAY_SECONDS);
+                long timeoutMillis = TimeUnit.SECONDS.toMillis(timeoutSeconds);
+                Thread.sleep(Math.min(delayMillis, timeoutMillis));
+                if (timeoutMillis < delayMillis) {
+                    throw new CustomException(ErrorCode.EXTERNAL_BANK_TIMEOUT);
+                }
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new CustomException(ErrorCode.EXTERNAL_BANK_ERROR);
+            }
+        }
+        return approval;
+    }
+
+    private BankApproval keyedApprovalFallback(String reference, Long accountId, Long amount, Throwable throwable) {
+        throw approvalFailure(accountId, throwable);
+    }
+
+    @Override
+    public Optional<BankApproval> findApproval(String reference) {
+        return approvals.findByReference(reference);
+    }
+
+    @Override
+    public List<BankApproval> listPaymentApprovals(long afterId, LocalDateTime cutoff, int limit) {
+        return approvals.findPaymentApprovals(
+                afterId, cutoff, PageRequest.of(0, limit));
+    }
 
     @Value("${cashback.external-bank.simulate-delay:false}")
     private boolean simulateDelay;
@@ -84,15 +147,19 @@ public class MockExternalBankService implements ExternalBankService {
     }
 
     private void approveFallback(Long accountId, Long amount, Throwable throwable) {
+        throw approvalFailure(accountId, throwable);
+    }
+
+    private CustomException approvalFailure(Long accountId, Throwable throwable) {
         if (throwable instanceof CallNotPermittedException) {
             log.warn("[서킷 브레이커] OPEN 상태 - 즉시 차단, accountId={}", accountId);
-            throw new CustomException(ErrorCode.CIRCUIT_BREAKER_OPEN);
+            return new CustomException(ErrorCode.CIRCUIT_BREAKER_OPEN);
         }
         // 서킷 오픈 외 예외: 원본 예외 그대로 전파 (Facade에서 적절히 처리)
         log.error("[서킷 브레이커] Fallback - accountId={}, cause={}", accountId, throwable.getMessage());
-        if (throwable instanceof CustomException) {
-            throw (CustomException) throwable;
+        if (throwable instanceof CustomException custom) {
+            return custom;
         }
-        throw new CustomException(ErrorCode.EXTERNAL_BANK_ERROR);
+        return new CustomException(ErrorCode.EXTERNAL_BANK_ERROR);
     }
 }

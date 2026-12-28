@@ -1,5 +1,9 @@
 package com.toss.cashback.infrastructure.api;
 
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
 // ======= [8번] 외부 은행 API 인터페이스 =======
 /**
  * =====================================================================
@@ -28,4 +32,12 @@ public interface ExternalBankService {
      *   EXTERNAL_BANK_ERROR: 외부 API 오류 시
      */
     void approve(Long accountId, Long amount);
+
+    /** Repeat the same reference with the same payment terms to retrieve the original approval. */
+    BankApproval approve(String reference, Long accountId, Long amount);
+
+    /** Empty means absent in the bank ledger. Transport or availability failures must throw. */
+    Optional<BankApproval> findApproval(String reference);
+
+    List<BankApproval> listPaymentApprovals(long afterId, LocalDateTime cutoff, int limit);
 }

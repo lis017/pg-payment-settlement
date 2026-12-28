@@ -60,6 +60,11 @@ public class PaymentService {
      * @return 생성된 PaymentTransaction ID (정산 레코드 연결용)
      */
     public Long executeTransfer(Long fromAccountId, Long merchantAccountId, Long virtualAccountId, Long amount) {
+        return executeTransfer(fromAccountId, merchantAccountId, virtualAccountId, amount, null);
+    }
+
+    public Long executeTransfer(Long fromAccountId, Long merchantAccountId, Long virtualAccountId, Long amount,
+                                String bankReference) {
 
         // 구매자와 가맹점이 동일하면 자기 자신에게 결제하는 비정상 요청
         if (fromAccountId.equals(merchantAccountId)) {
@@ -90,6 +95,7 @@ public class PaymentService {
                             .toAccountId(merchantAccountId)
                             .virtualAccountId(virtualAccountId)
                             .amount(amount)
+                            .bankReference(bankReference)
                             .build();
 
                     PaymentTransaction saved = transactionRepository.save(transaction);
