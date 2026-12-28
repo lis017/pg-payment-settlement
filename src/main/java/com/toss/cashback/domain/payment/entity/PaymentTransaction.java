@@ -95,6 +95,7 @@ public class PaymentTransaction {
     /** 1단계 완료: 구매자 출금 성공 + 가상계좌 보관 중. 정산 스케줄러가 처리할 예정 */
     public void markPendingSettlement() {
         this.status = PaymentStatus.PENDING_SETTLEMENT;
+        this.failureReason = null;
     }
 
     /** 2단계 완료: 가맹점 정산 완료 → 결제 전체 완료. cashbackAmount는 이미 설정되어 있음 */
