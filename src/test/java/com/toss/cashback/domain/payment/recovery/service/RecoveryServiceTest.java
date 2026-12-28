@@ -6,6 +6,7 @@ import com.toss.cashback.domain.payment.recovery.entity.RecoveryAttempt;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryResult;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryTriggerType;
 import com.toss.cashback.domain.payment.recovery.repository.RecoveryAttemptRepository;
+import com.toss.cashback.domain.payment.repository.PaymentIdempotencyRepository;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
 import com.toss.cashback.domain.settlement.entity.SettlementRecord;
 import com.toss.cashback.domain.settlement.entity.SettlementStatus;
@@ -33,6 +34,7 @@ import static org.mockito.Mockito.*;
 class RecoveryServiceTest {
 
     @Mock private PaymentTransactionRepository transactions;
+    @Mock private PaymentIdempotencyRepository idempotencies;
     @Mock private SettlementService settlements;
     @Mock private RecoveryAttemptRepository attempts;
     @Mock private PlatformTransactionManager transactionManager;
