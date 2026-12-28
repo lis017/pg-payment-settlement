@@ -2,7 +2,6 @@ package com.toss.cashback.correctness;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -11,6 +10,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
@@ -29,12 +29,13 @@ class CrashRecoveryIntegrationTest {
     private static final Pattern READY = Pattern.compile("PG_CRASH_TEST_READY=(\\d+)");
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
-    @TempDir
-    Path temp;
+    private Path evidence;
 
     @ParameterizedTest
     @CsvSource({"BEFORE_BANK,0,0", "AFTER_BANK,1,0", "AFTER_TRANSFER,1,1"})
     void recoversAfterAbruptJvmExit(String point, int approvalsAtCrash, int transfersAtCrash) throws Exception {
+        Path evidenceRoot = Files.createDirectories(Path.of("build", "crash-evidence"));
+        evidence = Files.createTempDirectory(evidenceRoot, point + "-");
         String key = UUID.randomUUID().toString();
         Process crashed = start(point);
         long buyer;
@@ -102,10 +103,10 @@ class CrashRecoveryIntegrationTest {
     }
 
     private Process start(String stage) throws IOException {
-        Path args = temp.resolve(stage + ".args");
+        Path args = evidence.resolve(stage + ".args");
         String classpath = System.getProperty("pg.crash.classpath").replace("\\", "/");
         Files.writeString(args, "-cp \"" + classpath + "\"\n" + CrashTestConfiguration.class.getName());
-        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx384m", "-Djava.net.preferIPv4Stack=true", "@" + args,
+        var child = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx384m", "-Djava.net.preferIPv4Stack=true", "-Dfile.encoding=UTF-8", "@" + args,
                 "--server.address=127.0.0.1", "--server.port=0", "--server.tomcat.threads.max=24",
                 "--pg.crash.stage=" + stage, "--spring.jpa.hibernate.ddl-auto=update",
                 "--spring.jpa.show-sql=false",
@@ -113,7 +114,7 @@ class CrashRecoveryIntegrationTest {
                 "--cashback.reconciliation.cron=-",
                 "--cashback.recovery.stale-age=PT0S", "--cashback.recovery.stale-scan-delay-ms=750",
                 "--cashback.recovery.stale-scan-enabled=" + stage.equals("NONE"))
-                .redirectErrorStream(true).redirectOutput(temp.resolve(stage + ".log").toFile());
+                .redirectErrorStream(true).redirectOutput(evidence.resolve(stage + ".log").toFile());
         child.environment().put("SPRING_DATASOURCE_URL", System.getenv("PG_CRASH_JDBC_URL"));
         child.environment().put("SPRING_DATASOURCE_USERNAME", System.getenv("PG_CRASH_DB_USER"));
         child.environment().put("SPRING_DATASOURCE_PASSWORD", System.getenv("PG_CRASH_DB_PASSWORD"));
@@ -123,15 +124,15 @@ class CrashRecoveryIntegrationTest {
     }
 
     private int awaitReady(Process child, String stage) throws Exception {
-        Path log = temp.resolve(stage + ".log");
+        Path log = evidence.resolve(stage + ".log");
         for (int attempt = 0; attempt < 160 && child.isAlive(); attempt++) {
-            var ready = READY.matcher(Files.readString(log));
+            var ready = READY.matcher(readLog(log));
             if (ready.find()) {
                 return Integer.parseInt(ready.group(1));
             }
             Thread.sleep(250);
         }
-        throw new AssertionError("Child did not start:\n" + Files.readString(log));
+        throw new AssertionError("Child did not start:\n" + readLog(log));
     }
 
     private void awaitCompletion(String key) throws Exception {
@@ -141,7 +142,7 @@ class CrashRecoveryIntegrationTest {
             }
             Thread.sleep(250);
         }
-        throw new AssertionError("Stale payment did not reach COMPLETED:\n" + Files.readString(temp.resolve("NONE.log")));
+        throw new AssertionError("Stale payment did not reach COMPLETED:\n" + readLog(evidence.resolve("NONE.log")));
     }
 
     private long bankCount(String key) throws Exception {
@@ -176,6 +177,10 @@ class CrashRecoveryIntegrationTest {
                 return rows.getLong(1);
             }
         }
+    }
+
+    private String readLog(Path log) throws IOException {
+        return new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
     }
 
     private void stop(Process child) throws InterruptedException {
