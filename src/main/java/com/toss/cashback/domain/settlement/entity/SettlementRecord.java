@@ -125,6 +125,11 @@ public class SettlementRecord {
         return record;
     }
 
+    public void holdForPayoutReview() {
+        status = SettlementStatus.REVIEW;
+        failureReason = "PAYOUT_APPROVAL_MISMATCH";
+    }
+
     /** 정산 완료 처리 (가맹점 입금 확인 후 호출) */
     public void markSettled() {
         this.status = SettlementStatus.SETTLED;

@@ -13,7 +13,7 @@ import com.toss.cashback.domain.settlement.repository.MerchantSettlementPolicyRe
 import com.toss.cashback.domain.settlement.repository.SettlementRepository;
 import com.toss.cashback.global.error.CustomException;
 import com.toss.cashback.global.error.ErrorCode;
-import com.toss.cashback.infrastructure.api.ExternalBankService;
+
 import com.toss.cashback.infrastructure.redis.RedissonLockService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -43,7 +43,7 @@ public class SettlementService {
     private final MerchantSettlementPolicyRepository policyRepository;
     private final PaymentTransactionRepository transactionRepository;
     private final AccountRepository accountRepository;
-    private final ExternalBankService externalBankService;
+    private final PayoutReconciliation payoutReconciliation;
     private final RedissonLockService redissonLockService;
     private final TransactionTemplate transactionTemplate;
     private final SettlementCalculator settlementCalculator;
@@ -164,7 +164,17 @@ public class SettlementService {
         Long netAmount = recordInfo.getNetAmount();
 
         // 워커와 재시도 간에 같은 외부 승인 참조를 재사용한다.
-        externalBankService.approve("settlement:" + recordId, merchantAccountId, netAmount);
+        if (!payoutReconciliation.confirm(recordId, merchantAccountId, netAmount)) {
+            transactionTemplate.executeWithoutResult(status -> {
+                SettlementRecord current = settlementRepository.findByIdForUpdate(recordId)
+                        .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
+                if (current.getStatus() == SettlementStatus.PENDING) {
+                    current.holdForPayoutReview();
+                }
+            });
+            log.warn("[정산 확인 필요] 외부 승인 불일치 - id={}", recordId);
+            return false;
+        }
 
         // 가상계좌 → 가맹점 이체 (분산 락으로 두 계좌 동시 보호)
         List<String> lockKeys = List.of(

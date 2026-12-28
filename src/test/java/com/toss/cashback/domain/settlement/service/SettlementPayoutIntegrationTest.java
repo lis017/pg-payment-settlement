@@ -13,6 +13,8 @@ import com.toss.cashback.domain.settlement.entity.SettlementStatus;
 import com.toss.cashback.domain.settlement.repository.SettlementRepository;
 import com.toss.cashback.domain.settlement.scheduler.SettlementScheduler;
 import com.toss.cashback.infrastructure.api.ExternalBankService;
+import com.toss.cashback.global.error.CustomException;
+import com.toss.cashback.global.error.ErrorCode;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.RepeatedTest;
@@ -126,7 +128,7 @@ class SettlementPayoutIntegrationTest {
 
         scheduler.runDailySettlement();
         scheduler.runDailySettlement();
-        verify(bank, times(2)).approve(fixture.reference(), fixture.merchantId(), NET);
+        verify(bank).approve(fixture.reference(), fixture.merchantId(), NET);
         assertPaidOnce(fixture);
         assertThat(balance(fixture.virtualId())).isEqualTo(PG_BALANCE - NET);
         assertThat(settlement(fixture).getFailureReason()).isNull();
@@ -240,6 +242,50 @@ class SettlementPayoutIntegrationTest {
         var records = settlements.findByPaymentTransactionId(fixture.transactionId());
         assertThat(records).hasSize(1);
         return records.get(0);
+    }
+
+    @Test
+    void lostResponseLooksUpStoredApprovalAndPaysOnce() {
+        Fixture fixture = pendingSettlement(createAccount(PG_BALANCE));
+        doAnswer(invocation -> {
+            recordBankApproval(fixture, NET);
+            throw new CustomException(ErrorCode.EXTERNAL_BANK_TIMEOUT);
+        }).when(bank).approve(fixture.reference(), fixture.merchantId(), NET);
+
+        scheduler.runDailySettlement();
+        assertOneApproval(fixture);
+        assertThat(balance(fixture.merchantId())).isZero();
+
+        scheduler.runDailySettlement();
+        scheduler.runDailySettlement();
+
+        assertOneApproval(fixture);
+        assertPaidOnce(fixture);
+        verify(bank).approve(fixture.reference(), fixture.merchantId(), NET);
+        verify(bank, times(2)).findApproval(fixture.reference());
+    }
+
+    @Test
+    void mismatchedApprovalIsHeldWithoutRetryingOrMovingMoney() {
+        Fixture fixture = pendingSettlement(createAccount(PG_BALANCE));
+        recordBankApproval(fixture, NET + 1);
+
+        scheduler.runDailySettlement();
+        scheduler.runDailySettlement();
+
+        assertThat(settlements.findById(fixture.recordId()).orElseThrow().getStatus())
+                .isEqualTo(SettlementStatus.REVIEW);
+        assertThat(balance(fixture.merchantId())).isZero();
+        assertThat(balance(fixture.virtualId())).isEqualTo(PG_BALANCE);
+        verify(bank, never()).approve(fixture.reference(), fixture.merchantId(), NET);
+        verify(bank).findApproval(fixture.reference());
+    }
+
+    private void recordBankApproval(Fixture fixture, long amount) {
+        jdbcTemplate.update("""
+                insert into bank_approvals(reference, account_id, amount, approved_at)
+                values (?, ?, ?, current_timestamp)
+                """, fixture.reference(), fixture.merchantId(), amount);
     }
 
     private void assertPaidOnce(Fixture fixture) {
