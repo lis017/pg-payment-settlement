@@ -47,6 +47,9 @@ public class PaymentTransaction {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @Column(unique = true, length = 80, updatable = false)
+    private String bankReference;
+
     @Column(nullable = false)
     private Long fromAccountId;             // 구매자 계좌 ID (출금 계좌)
 
@@ -74,8 +77,14 @@ public class PaymentTransaction {
     @UpdateTimestamp
     private LocalDateTime updatedAt;
 
-    @Builder
     public PaymentTransaction(Long fromAccountId, Long toAccountId, Long virtualAccountId, Long amount) {
+        this(fromAccountId, toAccountId, virtualAccountId, amount, null);
+    }
+
+    @Builder
+    public PaymentTransaction(Long fromAccountId, Long toAccountId, Long virtualAccountId, Long amount,
+                              String bankReference) {
+        this.bankReference = bankReference;
         this.fromAccountId = fromAccountId;
         this.toAccountId = toAccountId;
         this.virtualAccountId = virtualAccountId;
