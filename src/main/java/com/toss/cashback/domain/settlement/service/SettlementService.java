@@ -109,12 +109,16 @@ public class SettlementService {
         log.info("[정산 시작] 오늘 정산 대상 PENDING 건수: {}", pendingList.size());
 
         int successCount = 0;
+        int skippedCount = 0;
         int failCount = 0;
 
         for (SettlementRecord record : pendingList) {
             try {
-                settleOne(record.getId());
-                successCount++;
+                if (settleOne(record.getId())) {
+                    successCount++;
+                } else {
+                    skippedCount++;
+                }
             } catch (Exception e) {
                 failCount++;
                 // 실패 사유 기록 후 PENDING 유지 → 다음 정산 주기 재시도
@@ -124,14 +128,16 @@ public class SettlementService {
             }
         }
 
-        log.info("[정산 완료] 성공={}, 실패={}", successCount, failCount);
+        log.info("[정산 완료] 성공={}, 건너뜀={}, 실패={}", successCount, skippedCount, failCount);
     }
 
     /** 단건 정산: 외부 은행 승인 → 가상계좌(C) → 가맹점(B) 이체 → SETTLED */
-    private void settleOne(Long recordId) {
+    private boolean settleOne(Long recordId) {
         SettlementRecord recordInfo = settlementRepository.findById(recordId)
                 .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
-
+        if (recordInfo.getStatus() != SettlementStatus.PENDING) {
+            return false;
+        }
         Long virtualAccountId = recordInfo.getVirtualAccountId();
         Long merchantAccountId = recordInfo.getMerchantAccountId();
         Long netAmount = recordInfo.getNetAmount();
@@ -145,10 +151,15 @@ public class SettlementService {
                 "lock:account:" + Math.max(virtualAccountId, merchantAccountId)
         );
 
-        redissonLockService.executeWithMultiLock(lockKeys, lockWaitSeconds, lockLeaseSeconds, () -> {
-            transactionTemplate.execute(status -> {
-                SettlementRecord record = settlementRepository.findById(recordId)
+        return redissonLockService.executeWithMultiLock(lockKeys, lockWaitSeconds, lockLeaseSeconds, () -> {
+            Boolean paid = transactionTemplate.execute(status -> {
+                // A worker may have committed this payout since the batch read its candidates.
+                SettlementRecord record = settlementRepository.findByIdForUpdate(recordId)
                         .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
+                if (record.getStatus() != SettlementStatus.PENDING) {
+                    return false;
+                }
+
                 Account virtualAccount = accountRepository.findById(record.getVirtualAccountId())
                         .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
                 Account merchantAccount = accountRepository.findById(record.getMerchantAccountId())
@@ -164,9 +175,9 @@ public class SettlementService {
 
                 log.info("[정산 완료] settlementId={}, txId={}, net={}",
                         recordId, record.getPaymentTransactionId(), record.getNetAmount());
-                return null;
+                return true;
             });
-            return null;
+            return Boolean.TRUE.equals(paid);
         });
     }
 }

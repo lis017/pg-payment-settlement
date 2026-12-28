@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -83,9 +84,10 @@ public class RedissonLockService {
                 .collect(Collectors.toList());
 
         RLock multiLock = redissonClient.getMultiLock(locks.toArray(new RLock[0]));
+        boolean isAcquired = false;
 
         try {
-            boolean isAcquired = multiLock.tryLock(waitTime, leaseTime, TimeUnit.SECONDS);
+            isAcquired = multiLock.tryLock(waitTime, leaseTime, TimeUnit.SECONDS);
 
             if (!isAcquired) {
                 log.warn("[RedissonMultiLock] 락 획득 실패 - keys={}", lockKeys);
@@ -108,9 +110,19 @@ public class RedissonLockService {
             throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR);
 
         } finally {
-            if (multiLock.isHeldByCurrentThread()) {
-                multiLock.unlock();
-                log.debug("[RedissonMultiLock] 락 해제 - keys={}", lockKeys);
+            if (isAcquired) {
+                // RedissonMultiLock does not support isHeldByCurrentThread().
+                try {
+                    multiLock.unlock();
+                    log.debug("[RedissonMultiLock] 락 해제 - keys={}", lockKeys);
+                } catch (IllegalMonitorStateException expired) {
+                    log.warn("[RedissonMultiLock] 해제 전 소유권 만료 - keys={}", lockKeys);
+                } catch (CompletionException unlockFailure) {
+                    if (!(unlockFailure.getCause() instanceof IllegalMonitorStateException)) {
+                        throw unlockFailure;
+                    }
+                    log.warn("[RedissonMultiLock] 해제 전 소유권 만료 - keys={}", lockKeys);
+                }
             }
         }
     }

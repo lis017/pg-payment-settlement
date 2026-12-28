@@ -171,6 +171,7 @@ class SettlementServiceTest {
         when(settlementRepository.findByStatusAndExpectedSettlementDateLessThanEqual(
                 eq(SettlementStatus.PENDING), any(LocalDate.class))).thenReturn(List.of(record));
         when(settlementRepository.findById(1L)).thenReturn(Optional.of(record));
+        when(settlementRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(record));
 
         // 가상계좌(virtualAccountId=100L), 가맹점(merchantAccountId=2L) 계좌
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
@@ -220,6 +221,7 @@ class SettlementServiceTest {
 
         // record2 정산 처리를 위한 모킹
         when(settlementRepository.findById(2L)).thenReturn(Optional.of(record2));
+        when(settlementRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(record2));
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
         Account merchantAccount2 = buildAccount("MERCHANT-002", 0L);
         when(accountRepository.findById(100L)).thenReturn(Optional.of(virtualAccount));
@@ -260,6 +262,7 @@ class SettlementServiceTest {
                 .thenReturn(List.of(dueToday));  // dueToday만 반환 (D+2 건 제외됨)
 
         when(settlementRepository.findById(1L)).thenReturn(Optional.of(dueToday));
+        when(settlementRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(dueToday));
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
         Account merchantAccount = buildAccount("MERCHANT-001", 0L);
         when(accountRepository.findById(100L)).thenReturn(Optional.of(virtualAccount));
