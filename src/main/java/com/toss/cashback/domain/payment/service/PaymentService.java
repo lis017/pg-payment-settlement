@@ -81,17 +81,21 @@ public class PaymentService {
 
         return redissonLockService.executeWithMultiLock(lockKeys, lockWaitSeconds, lockLeaseSeconds, () ->
                 transactionTemplate.execute(status -> {
+                    boolean buyerFirst = fromAccountId < virtualAccountId;
+                    Account first = accountRepository.findByIdForUpdate(Math.min(fromAccountId, virtualAccountId))
+                            .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
+                    Account second = accountRepository.findByIdForUpdate(Math.max(fromAccountId, virtualAccountId))
+                            .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
+                    Account buyer = buyerFirst ? first : second;
+                    Account virtualAccount = buyerFirst ? second : first;
+
+                    // Read the reference after the account locks so a lease expiry cannot leave a stale snapshot.
                     if (bankReference != null) {
                         var existing = transactionRepository.findByBankReference(bankReference);
                         if (existing.isPresent()) {
                             return existing.get().getId();
                         }
                     }
-
-                    Account buyer = accountRepository.findById(fromAccountId)
-                            .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
-                    Account virtualAccount = accountRepository.findById(virtualAccountId)
-                            .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
 
                     buyer.withdraw(amount);             // 잔액 부족 시 예외 → 트랜잭션 롤백
                     virtualAccount.deposit(amount);     // 가상계좌에 보관 (Dirty Checking → 자동 UPDATE)

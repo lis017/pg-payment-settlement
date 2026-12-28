@@ -2,6 +2,7 @@ package com.toss.cashback.domain.settlement.service;
 
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
+import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
 import com.toss.cashback.domain.settlement.entity.MerchantSettlementPolicy;
@@ -21,10 +22,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import org.springframework.dao.DataIntegrityViolationException;
-
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Objects;
 
 // ======= [11번] 정산 서비스 =======
 /**
@@ -68,6 +68,25 @@ public class SettlementService {
     @Transactional
     public SettlementRecord createSettlementRecord(Long paymentTransactionId, Long virtualAccountId,
                                                     Long merchantAccountId, Long grossAmount) {
+        PaymentTransaction payment = transactionRepository.findByIdForUpdate(paymentTransactionId)
+                .orElseThrow(() -> new CustomException(ErrorCode.PAYMENT_NOT_FOUND));
+        if (!Objects.equals(payment.getVirtualAccountId(), virtualAccountId)
+                || !Objects.equals(payment.getToAccountId(), merchantAccountId)
+                || !Objects.equals(payment.getAmount(), grossAmount)) {
+            throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR, "Settlement terms differ from payment");
+        }
+
+        var records = settlementRepository.findByPaymentTransactionId(paymentTransactionId);
+        if (!records.isEmpty()) {
+            SettlementRecord record = records.get(0);
+            if (!Objects.equals(record.getVirtualAccountId(), virtualAccountId)
+                    || !Objects.equals(record.getMerchantAccountId(), merchantAccountId)
+                    || !Objects.equals(record.getGrossAmount(), grossAmount)) {
+                throw new CustomException(ErrorCode.INTERNAL_SERVER_ERROR, "Existing settlement differs from payment");
+            }
+            return record;
+        }
+
         MerchantSettlementPolicy policy = policyRepository
                 .findByMerchantAccountId(merchantAccountId)
                 .orElseGet(() -> {
@@ -79,17 +98,7 @@ public class SettlementService {
         SettlementRecord newRecord = SettlementRecord.createPending(
                 paymentTransactionId, virtualAccountId, merchantAccountId, calculation);
 
-        SettlementRecord saved;
-        try {
-            saved = settlementRepository.saveAndFlush(newRecord);
-        } catch (DataIntegrityViolationException e) {
-            // 동일 txId 정산 레코드가 이미 존재 (복구 동시 실행 등) → 기존 레코드 반환
-            log.info("[정산] paymentTransactionId {} 정산 레코드 이미 존재 (중복 방지) - 기존 레코드 반환",
-                    paymentTransactionId);
-            return settlementRepository.findByPaymentTransactionId(paymentTransactionId)
-                    .stream().findFirst()
-                    .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
-        }
+        SettlementRecord saved = settlementRepository.saveAndFlush(newRecord);
 
         log.info("[정산 등록] id={}, txId={}, gross={}, net={}, expectedDate={}",
                 saved.getId(), paymentTransactionId,
@@ -122,9 +131,15 @@ public class SettlementService {
             } catch (Exception e) {
                 failCount++;
                 // 실패 사유 기록 후 PENDING 유지 → 다음 정산 주기 재시도
-                settlementRepository.findById(record.getId())
-                        .ifPresent(r -> r.recordFailure(e.getMessage()));
-                log.error("[정산 실패] id={}, reason={}", record.getId(), e.getMessage());
+                String reason = e instanceof CustomException custom
+                        ? custom.getErrorCode().name()
+                        : e.getClass().getSimpleName();
+                try {
+                    settlementRepository.recordFailureIfStatus(record.getId(), SettlementStatus.PENDING, reason);
+                } catch (RuntimeException auditFailure) {
+                    e.addSuppressed(auditFailure);
+                }
+                log.error("[정산 실패] id={}", record.getId(), e);
             }
         }
 
@@ -138,12 +153,18 @@ public class SettlementService {
         if (recordInfo.getStatus() != SettlementStatus.PENDING) {
             return false;
         }
+        PaymentTransaction payment = transactionRepository.findById(recordInfo.getPaymentTransactionId())
+                .orElseThrow(() -> new CustomException(ErrorCode.PAYMENT_NOT_FOUND));
+        if (payment.getStatus() != PaymentStatus.PENDING_SETTLEMENT) {
+            return false;
+        }
+
         Long virtualAccountId = recordInfo.getVirtualAccountId();
         Long merchantAccountId = recordInfo.getMerchantAccountId();
         Long netAmount = recordInfo.getNetAmount();
 
-        // 가맹점 은행 입금 외부 승인 (DB 커넥션 미점유 상태에서 호출)
-        externalBankService.approve(merchantAccountId, netAmount);
+        // 워커와 재시도 간에 같은 외부 승인 참조를 재사용한다.
+        externalBankService.approve("settlement:" + recordId, merchantAccountId, netAmount);
 
         // 가상계좌 → 가맹점 이체 (분산 락으로 두 계좌 동시 보호)
         List<String> lockKeys = List.of(
@@ -153,6 +174,13 @@ public class SettlementService {
 
         return redissonLockService.executeWithMultiLock(lockKeys, lockWaitSeconds, lockLeaseSeconds, () -> {
             Boolean paid = transactionTemplate.execute(status -> {
+                // Share the payment-first lock order with recovery and settlement creation.
+                PaymentTransaction tx = transactionRepository.findByIdForUpdate(recordInfo.getPaymentTransactionId())
+                        .orElseThrow(() -> new CustomException(ErrorCode.PAYMENT_NOT_FOUND));
+                if (tx.getStatus() != PaymentStatus.PENDING_SETTLEMENT) {
+                    return false;
+                }
+
                 // A worker may have committed this payout since the batch read its candidates.
                 SettlementRecord record = settlementRepository.findByIdForUpdate(recordId)
                         .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
@@ -160,24 +188,28 @@ public class SettlementService {
                     return false;
                 }
 
-                Account virtualAccount = accountRepository.findById(record.getVirtualAccountId())
+                boolean virtualFirst = virtualAccountId < merchantAccountId;
+                Account first = accountRepository.findByIdForUpdate(Math.min(virtualAccountId, merchantAccountId))
                         .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
-                Account merchantAccount = accountRepository.findById(record.getMerchantAccountId())
+                Account second = accountRepository.findByIdForUpdate(Math.max(virtualAccountId, merchantAccountId))
                         .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
+                Account virtualAccount = virtualFirst ? first : second;
+                Account merchantAccount = virtualFirst ? second : first;
 
                 virtualAccount.withdraw(record.getNetAmount());
                 merchantAccount.deposit(record.getNetAmount());
                 record.markSettled();
 
-                PaymentTransaction tx = transactionRepository.findById(record.getPaymentTransactionId())
-                        .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
                 tx.markSuccess();
 
-                log.info("[정산 완료] settlementId={}, txId={}, net={}",
-                        recordId, record.getPaymentTransactionId(), record.getNetAmount());
                 return true;
             });
-            return Boolean.TRUE.equals(paid);
+            if (Boolean.TRUE.equals(paid)) {
+                log.info("[정산 완료] settlementId={}, txId={}, net={}",
+                        recordId, recordInfo.getPaymentTransactionId(), netAmount);
+                return true;
+            }
+            return false;
         });
     }
 }

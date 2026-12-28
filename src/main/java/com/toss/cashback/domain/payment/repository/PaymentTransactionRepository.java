@@ -3,17 +3,17 @@ package com.toss.cashback.domain.payment.repository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
-
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
-// ======= [5번] 결제 트랜잭션 레포지토리 =======
+// ======= [5번] 결제 트랜잭션 레포지토리
 /**
  * 결제 트랜잭션 이력 리포지토리
  *
@@ -25,8 +25,8 @@ import java.util.Optional;
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransaction, Long> {
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select p from PaymentTransaction p where p.id = :id")
-    Optional<PaymentTransaction> findByIdForUpdate(Long id);
+    @Query("select tx from PaymentTransaction tx where tx.id = :id")
+    Optional<PaymentTransaction> findByIdForUpdate(@Param("id") Long id);
 
     Optional<PaymentTransaction> findByBankReference(String bankReference);
 

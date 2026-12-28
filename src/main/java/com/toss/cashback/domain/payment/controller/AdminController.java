@@ -44,9 +44,10 @@ public class AdminController {
     public ResponseEntity<Map<String, Object>> manualRecover(
             @PathVariable Long transactionId) {
         log.info("[관리자 API] 수동 복구 요청 - txId={}", transactionId);
-        recoveryService.recover(transactionId, RecoveryTriggerType.MANUAL);
+        var outcome = recoveryService.recover(transactionId, RecoveryTriggerType.MANUAL);
         return ResponseEntity.ok(Map.of(
                 "transactionId", transactionId,
+                "result", outcome.applied() ? "RECOVERED" : "NO_CHANGE",
                 "message", "복구 요청이 처리됐습니다. GET /api/v1/payments/" + transactionId + " 로 결과를 확인하세요"
         ));
     }

@@ -49,7 +49,7 @@ public class RecoveryAttempt {
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 10)
-    private RecoveryResult result;           // SUCCESS / FAILED
+    private RecoveryResult result;
 
     @Column(length = 500)
     private String failureReason;           // 복구 실패 사유 (성공 시 null)
@@ -63,6 +63,12 @@ public class RecoveryAttempt {
         attempt.paymentTransactionId = txId;
         attempt.triggerType = triggerType;
         attempt.result = RecoveryResult.SUCCESS;
+        return attempt;
+    }
+
+    public static RecoveryAttempt skipped(Long txId, RecoveryTriggerType triggerType) {
+        RecoveryAttempt attempt = success(txId, triggerType);
+        attempt.result = RecoveryResult.SKIPPED;
         return attempt;
     }
 
