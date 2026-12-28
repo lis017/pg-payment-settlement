@@ -2,6 +2,7 @@ package com.toss.cashback.domain.settlement.service;
 
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
+import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
 import com.toss.cashback.domain.settlement.entity.MerchantSettlementPolicy;
@@ -115,6 +116,8 @@ class SettlementServiceTest {
         MerchantSettlementPolicy policy = MerchantSettlementPolicy.create(
                 2L, new BigDecimal("0.0350"), true, 1);
         when(policyRepository.findByMerchantAccountId(2L)).thenReturn(Optional.of(policy));
+        when(transactionRepository.findByIdForUpdate(1L))
+                .thenReturn(Optional.of(new PaymentTransaction(1L, 2L, 100L, 100_000L)));
 
         // when: 100,000원 결제 정산 레코드 생성
         SettlementRecord result = settlementService.createSettlementRecord(1L, 100L, 2L, 100_000L);
@@ -148,6 +151,8 @@ class SettlementServiceTest {
     void createSettlementRecord_unregisteredMerchant_defaultPolicyApplied() {
         // given: 정책 미등록 가맹점 (Optional.empty 반환)
         when(policyRepository.findByMerchantAccountId(999L)).thenReturn(Optional.empty());
+        when(transactionRepository.findByIdForUpdate(1L))
+                .thenReturn(Optional.of(new PaymentTransaction(1L, 999L, 100L, 100_000L)));
 
         // when
         SettlementRecord result = settlementService.createSettlementRecord(1L, 100L, 999L, 100_000L);
@@ -176,11 +181,13 @@ class SettlementServiceTest {
         // 가상계좌(virtualAccountId=100L), 가맹점(merchantAccountId=2L) 계좌
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
         Account merchantAccount = buildAccount("MERCHANT-001", 0L);
-        when(accountRepository.findById(100L)).thenReturn(Optional.of(virtualAccount));
-        when(accountRepository.findById(2L)).thenReturn(Optional.of(merchantAccount));
+        when(accountRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(virtualAccount));
+        when(accountRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(merchantAccount));
 
         PaymentTransaction paymentTx = mock(PaymentTransaction.class);
+        when(paymentTx.getStatus()).thenReturn(PaymentStatus.PENDING_SETTLEMENT);
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(paymentTx));
+        when(transactionRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(paymentTx));
 
         // when
         settlementService.processAllPendingSettlements();
@@ -224,16 +231,21 @@ class SettlementServiceTest {
         when(settlementRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(record2));
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
         Account merchantAccount2 = buildAccount("MERCHANT-002", 0L);
-        when(accountRepository.findById(100L)).thenReturn(Optional.of(virtualAccount));
-        when(accountRepository.findById(3L)).thenReturn(Optional.of(merchantAccount2));
+        when(accountRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(virtualAccount));
+        when(accountRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(merchantAccount2));
         PaymentTransaction paymentTx2 = mock(PaymentTransaction.class);
+        PaymentTransaction paymentTx1 = mock(PaymentTransaction.class);
+        when(paymentTx1.getStatus()).thenReturn(PaymentStatus.PENDING_SETTLEMENT);
+        when(transactionRepository.findById(10L)).thenReturn(Optional.of(paymentTx1));
+        when(paymentTx2.getStatus()).thenReturn(PaymentStatus.PENDING_SETTLEMENT);
         when(transactionRepository.findById(20L)).thenReturn(Optional.of(paymentTx2));
+        when(transactionRepository.findByIdForUpdate(20L)).thenReturn(Optional.of(paymentTx2));
 
         // when
         settlementService.processAllPendingSettlements();
 
         // then: record1 - 실패 사유 기록, PENDING 유지 (다음 정산 주기 자동 재시도 설계)
-        assertThat(record1.getFailureReason()).isNotNull();
+        verify(settlementRepository).recordFailureIfStatus(1L, SettlementStatus.PENDING, "RuntimeException");
         assertThat(record1.getStatus()).isEqualTo(SettlementStatus.PENDING);
 
         // then: record2 - 정상 정산 완료
@@ -265,10 +277,12 @@ class SettlementServiceTest {
         when(settlementRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(dueToday));
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
         Account merchantAccount = buildAccount("MERCHANT-001", 0L);
-        when(accountRepository.findById(100L)).thenReturn(Optional.of(virtualAccount));
-        when(accountRepository.findById(2L)).thenReturn(Optional.of(merchantAccount));
+        when(accountRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(virtualAccount));
+        when(accountRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(merchantAccount));
         PaymentTransaction paymentTx = mock(PaymentTransaction.class);
+        when(paymentTx.getStatus()).thenReturn(PaymentStatus.PENDING_SETTLEMENT);
         when(transactionRepository.findById(1L)).thenReturn(Optional.of(paymentTx));
+        when(transactionRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(paymentTx));
 
         // when
         settlementService.processAllPendingSettlements();

@@ -5,8 +5,10 @@ import com.toss.cashback.domain.settlement.entity.SettlementStatus;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -36,6 +38,12 @@ public interface SettlementRepository extends JpaRepository<SettlementRecord, Lo
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select record from SettlementRecord record where record.id = :id")
     Optional<SettlementRecord> findByIdForUpdate(@Param("id") Long id);
+
+    @Transactional
+    @Modifying
+    @Query("update SettlementRecord record set record.failureReason = :reason where record.id = :id and record.status = :status")
+    int recordFailureIfStatus(@Param("id") Long id, @Param("status") SettlementStatus status,
+                              @Param("reason") String reason);
 
     /** 특정 결제 트랜잭션의 정산 레코드 조회 (결제-정산 연결 확인용) */
     List<SettlementRecord> findByPaymentTransactionId(Long paymentTransactionId);

@@ -113,8 +113,8 @@ class PaymentServiceTest {
     @DisplayName("정상 이체 - 구매자(A) 잔액 차감 + 가상계좌(C) 잔액 증가 확인")
     void executeTransfer_success_whenBalanceSufficient() {
         // given: from=1L(구매자), merchant=2L(가맹점-기록용), virtual=3L(실제 입금)
-        when(accountRepository.findById(1L)).thenReturn(Optional.of(buyerAccount));
-        when(accountRepository.findById(3L)).thenReturn(Optional.of(virtualAccount));
+        when(accountRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(buyerAccount));
+        when(accountRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(virtualAccount));
 
         PaymentTransaction mockTx = mock(PaymentTransaction.class);
         when(mockTx.getId()).thenReturn(1L);
@@ -137,8 +137,8 @@ class PaymentServiceTest {
     @DisplayName("잔액 부족 - INSUFFICIENT_BALANCE 예외 + 잔액 변경 없음")
     void executeTransfer_fail_insufficientBalance() {
         // given: 잔액 100만인데 200만 이체 시도
-        when(accountRepository.findById(1L)).thenReturn(Optional.of(buyerAccount));
-        lenient().when(accountRepository.findById(3L)).thenReturn(Optional.of(virtualAccount));
+        when(accountRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(buyerAccount));
+        lenient().when(accountRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(virtualAccount));
 
         // when & then
         assertThatThrownBy(() -> paymentService.executeTransfer(1L, 2L, 3L, 2_000_000L))
@@ -166,8 +166,8 @@ class PaymentServiceTest {
     @Test
     @DisplayName("음수/0원 이체 - INVALID_AMOUNT 예외")
     void executeTransfer_fail_negativeAmount() {
-        when(accountRepository.findById(1L)).thenReturn(Optional.of(buyerAccount));
-        lenient().when(accountRepository.findById(3L)).thenReturn(Optional.of(virtualAccount));
+        when(accountRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(buyerAccount));
+        lenient().when(accountRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(virtualAccount));
 
         assertThatThrownBy(() -> paymentService.executeTransfer(1L, 2L, 3L, -10_000L))
                 .isInstanceOf(CustomException.class)

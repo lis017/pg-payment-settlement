@@ -42,17 +42,21 @@ public class PostProcessRecoveryScheduler {
 
         int successCount = 0;
         int failCount = 0;
+        int skippedCount = 0;
 
         for (PaymentTransaction tx : failedList) {
             try {
-                recoveryService.recover(tx.getId(), RecoveryTriggerType.AUTO);
-                successCount++;
+                if (recoveryService.recover(tx.getId(), RecoveryTriggerType.AUTO).applied()) {
+                    successCount++;
+                } else {
+                    skippedCount++;
+                }
             } catch (Exception e) {
                 failCount++;
                 log.error("[복구 스케줄러] 복구 실패 - txId={}", tx.getId());
             }
         }
 
-        log.warn("[복구 스케줄러] 완료 - 성공={}, 실패={}", successCount, failCount);
+        log.warn("[복구 스케줄러] 완료 - 성공={}, 건너뜀={}, 실패={}", successCount, skippedCount, failCount);
     }
 }

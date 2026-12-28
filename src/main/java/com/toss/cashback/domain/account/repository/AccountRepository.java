@@ -1,7 +1,11 @@
 package com.toss.cashback.domain.account.repository;
 
 import com.toss.cashback.domain.account.entity.Account;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Optional;
 
@@ -17,6 +21,10 @@ import java.util.Optional;
  * =====================================================================
  */
 public interface AccountRepository extends JpaRepository<Account, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select account from Account account where account.id = :id")
+    Optional<Account> findByIdForUpdate(@Param("id") Long id);
 
     /** 계좌번호로 계좌 조회 */
     Optional<Account> findByAccountNumber(String accountNumber);

@@ -438,7 +438,7 @@ class PaymentFacadeIntegrationTest {
         assertThat(attemptsAfterNoOp).hasSize(2);
 
         // 두 번째 attempt: no-op이지만 SUCCESS로 기록
-        assertThat(attemptsAfterNoOp.get(0).getResult()).isEqualTo(RecoveryResult.SUCCESS);
+        assertThat(attemptsAfterNoOp.get(0).getResult()).isEqualTo(RecoveryResult.SKIPPED);
 
         // [핵심] 트랜잭션 상태는 PENDING_SETTLEMENT 그대로 (no-op이 상태 바꾸지 않음)
         assertThat(transactionRepository.findById(txId).orElseThrow().getStatus())
