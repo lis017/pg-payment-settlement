@@ -18,6 +18,7 @@ import com.toss.cashback.domain.settlement.repository.SettlementRepository;
 import com.toss.cashback.domain.settlement.service.SettlementService;
 import com.toss.cashback.global.error.CustomException;
 import com.toss.cashback.global.error.ErrorCode;
+import com.toss.cashback.infrastructure.api.BankApproval;
 import com.toss.cashback.infrastructure.api.ExternalBankService;
 import com.toss.cashback.infrastructure.redis.RedissonLockService;
 import lombok.extern.slf4j.Slf4j;
@@ -130,7 +131,8 @@ class PaymentFacadeIntegrationTest {
         }).when(redissonLockService).executeWithMultiLock(anyList(), anyLong(), anyLong(), any(Callable.class));
 
         // 기본값: 외부 API 승인 성공 (각 테스트에서 필요 시 override)
-        when(externalBankService.approve(anyString(), anyLong(), anyLong())).thenReturn(null);
+        when(externalBankService.approve(anyString(), anyLong(), anyLong()))
+                .thenAnswer(call -> new BankApproval(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
 
         // @SpyBean 이전 테스트의 stub 초기화 (실패 주입 stub이 다음 테스트로 누출 방지)
         Mockito.reset(settlementService);
@@ -373,7 +375,8 @@ class PaymentFacadeIntegrationTest {
 
         // [2] SpyBean 초기화 → 이후 복구 시 정산 레코드 실제 생성 가능
         Mockito.reset(settlementService);
-        when(externalBankService.approve(anyString(), anyLong(), anyLong())).thenReturn(null);
+        when(externalBankService.approve(anyString(), anyLong(), anyLong()))
+                .thenAnswer(call -> new BankApproval(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
 
         Long txId = transactionRepository.findByFromAccountIdOrderByCreatedAtDesc(buyerAccountId)
                 .get(0).getId();
@@ -414,7 +417,8 @@ class PaymentFacadeIntegrationTest {
                 .isInstanceOf(CustomException.class);
 
         Mockito.reset(settlementService);
-        when(externalBankService.approve(anyString(), anyLong(), anyLong())).thenReturn(null);
+        when(externalBankService.approve(anyString(), anyLong(), anyLong()))
+                .thenAnswer(call -> new BankApproval(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
 
         Long txId = transactionRepository.findByFromAccountIdOrderByCreatedAtDesc(buyerAccountId)
                 .get(0).getId();
@@ -448,6 +452,19 @@ class PaymentFacadeIntegrationTest {
     // ===================================================================
     // 헬퍼 메서드
     // ===================================================================
+
+    @Test
+    void missingMerchantIsRejectedBeforeBankApproval() {
+        String key = UUID.randomUUID().toString();
+        PaymentRequest request = buildRequest(key, buyerAccountId, Long.MAX_VALUE, 10_000L);
+
+        assertThatThrownBy(() -> paymentFacade.processPayment(request))
+                .isInstanceOfSatisfying(CustomException.class,
+                        exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.ACCOUNT_NOT_FOUND));
+        verify(externalBankService, never()).approve(anyString(), anyLong(), anyLong());
+        assertThat(idempotencyRepository.findByIdempotencyKeyAndExpiresAtAfter(key, LocalDateTime.now()))
+                .isEmpty();
+    }
 
     private PaymentRequest buildRequest(String idempotencyKey, Long fromAccountId,
                                         Long toAccountId, Long amount) {

@@ -2,6 +2,7 @@ package com.toss.cashback.domain.payment.service;
 
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
+import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
 import com.toss.cashback.global.error.CustomException;
@@ -80,6 +81,12 @@ public class PaymentService {
 
         return redissonLockService.executeWithMultiLock(lockKeys, lockWaitSeconds, lockLeaseSeconds, () ->
                 transactionTemplate.execute(status -> {
+                    if (bankReference != null) {
+                        var existing = transactionRepository.findByBankReference(bankReference);
+                        if (existing.isPresent()) {
+                            return existing.get().getId();
+                        }
+                    }
 
                     Account buyer = accountRepository.findById(fromAccountId)
                             .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
@@ -123,7 +130,9 @@ public class PaymentService {
      */
     @Transactional
     public void markTransactionPostProcessFailed(Long transactionId, String reason) {
-        transactionRepository.findById(transactionId).ifPresent(tx -> tx.markPostProcessFailed(reason));
+        transactionRepository.findByIdForUpdate(transactionId)
+                .filter(tx -> tx.getStatus() == PaymentStatus.PENDING)
+                .ifPresent(tx -> tx.markPostProcessFailed(reason));
         log.error("[후처리실패] 트랜잭션 상태 기록 - txId={}", transactionId);
     }
 }

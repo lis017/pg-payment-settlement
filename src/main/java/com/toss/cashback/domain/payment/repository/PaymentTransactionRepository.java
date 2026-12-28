@@ -2,7 +2,10 @@ package com.toss.cashback.domain.payment.repository;
 
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 
 import org.springframework.data.domain.Pageable;
 
@@ -20,6 +23,10 @@ import java.util.Optional;
  * - COMPENSATED 건만 조회하는 배치로 수동 검토 프로세스 구축 가능
  */
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransaction, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from PaymentTransaction p where p.id = :id")
+    Optional<PaymentTransaction> findByIdForUpdate(Long id);
 
     Optional<PaymentTransaction> findByBankReference(String bankReference);
 
