@@ -11,7 +11,7 @@ import com.toss.cashback.domain.settlement.entity.SettlementRecord;
 import com.toss.cashback.domain.settlement.entity.SettlementStatus;
 import com.toss.cashback.domain.settlement.repository.MerchantSettlementPolicyRepository;
 import com.toss.cashback.domain.settlement.repository.SettlementRepository;
-import com.toss.cashback.infrastructure.api.ExternalBankService;
+
 import com.toss.cashback.infrastructure.redis.RedissonLockService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -70,7 +70,7 @@ class SettlementServiceTest {
     private AccountRepository accountRepository;
 
     @Mock
-    private ExternalBankService externalBankService;
+    private PayoutReconciliation payoutReconciliation;
 
     @Mock
     private RedissonLockService redissonLockService;
@@ -86,6 +86,7 @@ class SettlementServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        lenient().when(payoutReconciliation.confirm(anyLong(), anyLong(), anyLong())).thenReturn(true);
         // 분산 락 pass-through: 락 없이 태스크 바로 실행
         lenient().when(redissonLockService.executeWithMultiLock(
                         anyList(), anyLong(), anyLong(), any(Callable.class)))
@@ -193,7 +194,7 @@ class SettlementServiceTest {
         settlementService.processAllPendingSettlements();
 
         // then: 외부 은행 승인 호출
-        verify(externalBankService).approve("settlement:1", 2L, 96_150L);
+        verify(payoutReconciliation).confirm(1L, 2L, 96_150L);
 
         // 가상계좌 → 가맹점 이체 (netAmount = 96,150)
         assertThat(virtualAccount.getBalance()).isEqualTo(1_000_000L - 96_150L);
@@ -219,7 +220,7 @@ class SettlementServiceTest {
                 .thenReturn(List.of(record1, record2));
 
         // record1: externalBankService.approve 첫 번째 호출 시 실패
-        when(externalBankService.approve("settlement:1", 2L, 96_150L))
+        when(payoutReconciliation.confirm(1L, 2L, 96_150L))
                 .thenThrow(new RuntimeException("외부 은행 오류"));
 
         // 실패 처리 시 record1.recordFailure() 호출을 위한 findById 모킹

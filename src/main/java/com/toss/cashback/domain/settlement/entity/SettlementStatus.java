@@ -9,5 +9,6 @@ package com.toss.cashback.domain.settlement.entity;
  */
 public enum SettlementStatus {
     PENDING,  // 정산 대기 중 (가상계좌에 자금 보관 중)
-    SETTLED   // 정산 완료 (가맹점 입금 완료)
+    SETTLED,  // 정산 완료 (가맹점 입금 완료)
+    REVIEW   // 외부 승인 내용과 정산 내역이 달라 운영 확인 필요
 }
