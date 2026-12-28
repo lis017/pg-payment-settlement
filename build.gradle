@@ -63,6 +63,9 @@ dependencies {
 }
 
 test {
+    if (System.getenv('PG_CRASH_JDBC_URL')) {
+        systemProperty 'pg.crash.classpath', sourceSets.test.runtimeClasspath.asPath
+    }
     useJUnitPlatform() // JUnit5 플랫폼 사용
     // Windows 터미널 한글 깨짐 방지 (기본 CP949 → UTF-8 강제 설정)
     jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'

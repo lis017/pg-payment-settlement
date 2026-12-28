@@ -45,7 +45,8 @@ import java.util.UUID;
 @Table(
     name = "payment_idempotency",
     indexes = {
-        @Index(name = "idx_idempotency_key", columnList = "idempotencyKey", unique = true)
+        @Index(name = "idx_idempotency_key", columnList = "idempotencyKey", unique = true),
+        @Index(name = "idx_idempotency_recovery", columnList = "status, id")
     }
 )
 @Getter

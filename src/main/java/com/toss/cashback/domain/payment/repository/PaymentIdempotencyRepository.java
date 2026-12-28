@@ -1,12 +1,17 @@
 package com.toss.cashback.domain.payment.repository;
 
+import com.toss.cashback.domain.payment.entity.IdempotencyStatus;
 import com.toss.cashback.domain.payment.entity.PaymentIdempotency;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 // ======= [5번] 멱등성 레코드 레포지토리 =======
@@ -26,6 +31,19 @@ import java.util.Optional;
  * =====================================================================
  */
 public interface PaymentIdempotencyRepository extends JpaRepository<PaymentIdempotency, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from PaymentIdempotency p where p.id = :id")
+    Optional<PaymentIdempotency> findByIdForUpdate(Long id);
+
+    @Query("""
+            select p from PaymentIdempotency p
+            where p.status = :status and p.createdAt < :cutoff
+              and p.bankReference is not null and p.id > :cursor
+            order by p.id
+            """)
+    List<PaymentIdempotency> findRecoverable(
+            IdempotencyStatus status, LocalDateTime cutoff, long cursor, Pageable page);
 
     /**
      * 만료되지 않은 멱등성 레코드 조회

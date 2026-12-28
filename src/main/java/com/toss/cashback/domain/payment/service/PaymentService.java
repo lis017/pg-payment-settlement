@@ -2,6 +2,7 @@ package com.toss.cashback.domain.payment.service;
 
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
+import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
 import com.toss.cashback.global.error.CustomException;
@@ -80,7 +81,6 @@ public class PaymentService {
 
         return redissonLockService.executeWithMultiLock(lockKeys, lockWaitSeconds, lockLeaseSeconds, () ->
                 transactionTemplate.execute(status -> {
-
                     boolean buyerFirst = fromAccountId < virtualAccountId;
                     Account first = accountRepository.findByIdForUpdate(Math.min(fromAccountId, virtualAccountId))
                             .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
@@ -88,6 +88,14 @@ public class PaymentService {
                             .orElseThrow(() -> new CustomException(ErrorCode.ACCOUNT_NOT_FOUND));
                     Account buyer = buyerFirst ? first : second;
                     Account virtualAccount = buyerFirst ? second : first;
+
+                    // Read the reference after the account locks so a lease expiry cannot leave a stale snapshot.
+                    if (bankReference != null) {
+                        var existing = transactionRepository.findByBankReference(bankReference);
+                        if (existing.isPresent()) {
+                            return existing.get().getId();
+                        }
+                    }
 
                     buyer.withdraw(amount);             // 잔액 부족 시 예외 → 트랜잭션 롤백
                     virtualAccount.deposit(amount);     // 가상계좌에 보관 (Dirty Checking → 자동 UPDATE)
@@ -126,7 +134,9 @@ public class PaymentService {
      */
     @Transactional
     public void markTransactionPostProcessFailed(Long transactionId, String reason) {
-        transactionRepository.findById(transactionId).ifPresent(tx -> tx.markPostProcessFailed(reason));
+        transactionRepository.findByIdForUpdate(transactionId)
+                .filter(tx -> tx.getStatus() == PaymentStatus.PENDING)
+                .ifPresent(tx -> tx.markPostProcessFailed(reason));
         log.error("[후처리실패] 트랜잭션 상태 기록 - txId={}", transactionId);
     }
 }
