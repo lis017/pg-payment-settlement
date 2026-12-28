@@ -5,6 +5,7 @@ import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
+import com.toss.cashback.domain.settlement.cancellation.SettlementPayoutAmounts;
 import com.toss.cashback.domain.settlement.entity.MerchantSettlementPolicy;
 import com.toss.cashback.domain.settlement.entity.SettlementAmountResult;
 import com.toss.cashback.domain.settlement.entity.SettlementRecord;
@@ -81,12 +82,17 @@ class SettlementServiceTest {
     @Spy
     private SettlementCalculator settlementCalculator;  // 실제 계산 로직 사용
 
+    @Mock
+    private SettlementPayoutAmounts payoutAmounts;
+
     @InjectMocks
     private SettlementService settlementService;
 
     @BeforeEach
     void setUp() throws Exception {
         lenient().when(payoutReconciliation.confirm(anyLong(), anyLong(), anyLong())).thenReturn(true);
+        lenient().when(payoutAmounts.reserve(any())).thenAnswer(call ->
+                ((SettlementRecord) call.getArgument(0)).getNetAmount());
         // 분산 락 pass-through: 락 없이 태스크 바로 실행
         lenient().when(redissonLockService.executeWithMultiLock(
                         anyList(), anyLong(), anyLong(), any(Callable.class)))
@@ -228,6 +234,7 @@ class SettlementServiceTest {
 
         // record2 정산 처리를 위한 모킹
         when(settlementRepository.findById(2L)).thenReturn(Optional.of(record2));
+        when(settlementRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(record1));
         when(settlementRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(record2));
         Account virtualAccount = buildAccount("TOSS-VIRTUAL-001", 1_000_000L);
         Account merchantAccount2 = buildAccount("MERCHANT-002", 0L);

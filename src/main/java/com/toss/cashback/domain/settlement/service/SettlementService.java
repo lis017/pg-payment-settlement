@@ -5,6 +5,7 @@ import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
 import com.toss.cashback.domain.payment.entity.PaymentTransaction;
 import com.toss.cashback.domain.payment.repository.PaymentTransactionRepository;
+import com.toss.cashback.domain.settlement.cancellation.SettlementPayoutAmounts;
 import com.toss.cashback.domain.settlement.entity.MerchantSettlementPolicy;
 import com.toss.cashback.domain.settlement.entity.SettlementAmountResult;
 import com.toss.cashback.domain.settlement.entity.SettlementRecord;
@@ -47,6 +48,7 @@ public class SettlementService {
     private final RedissonLockService redissonLockService;
     private final TransactionTemplate transactionTemplate;
     private final SettlementCalculator settlementCalculator;
+    private final SettlementPayoutAmounts payoutAmounts;
 
     @Value("${lock.account.wait-seconds:5}")
     private long lockWaitSeconds;
@@ -161,10 +163,15 @@ public class SettlementService {
 
         Long virtualAccountId = recordInfo.getVirtualAccountId();
         Long merchantAccountId = recordInfo.getMerchantAccountId();
-        Long netAmount = recordInfo.getNetAmount();
-
-        // 워커와 재시도 간에 같은 외부 승인 참조를 재사용한다.
-        if (!payoutReconciliation.confirm(recordId, merchantAccountId, netAmount)) {
+        Long netAmount = transactionTemplate.execute(status -> {
+            SettlementRecord record = settlementRepository.findByIdForUpdate(recordId)
+                    .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
+            return record.getStatus() == SettlementStatus.PENDING ? payoutAmounts.reserve(record) : null;
+        });
+        if (netAmount == null) {
+            return false;
+        }
+        if (netAmount > 0 && !payoutReconciliation.confirm(recordId, merchantAccountId, netAmount)) {
             transactionTemplate.executeWithoutResult(status -> {
                 SettlementRecord current = settlementRepository.findByIdForUpdate(recordId)
                         .orElseThrow(() -> new CustomException(ErrorCode.INTERNAL_SERVER_ERROR));
@@ -206,8 +213,10 @@ public class SettlementService {
                 Account virtualAccount = virtualFirst ? first : second;
                 Account merchantAccount = virtualFirst ? second : first;
 
-                virtualAccount.withdraw(record.getNetAmount());
-                merchantAccount.deposit(record.getNetAmount());
+                if (netAmount > 0) {
+                    virtualAccount.withdraw(netAmount);
+                    merchantAccount.deposit(netAmount);
+                }
                 record.markSettled();
 
                 tx.markSuccess();
