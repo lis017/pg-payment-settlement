@@ -1,70 +1,144 @@
 package com.toss.cashback.global.config;
 
+import jakarta.servlet.DispatcherType;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandlerImpl;
+import org.springframework.security.web.authentication.www.BasicAuthenticationEntryPoint;
+import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 
-/**
- * =====================================================================
- * [보안] Spring Security 최소 설정
- * =====================================================================
- *
- * 설계 원칙:
- * - 과제 특성상 /api/v1/** 는 인증 없이 허용 (운영에서는 JWT/OAuth2 추가)
- * - /actuator/prometheus, /actuator/metrics 는 외부 접근 차단
- *   → 실운영: Prometheus 서버 IP 화이트리스트 또는 내부망 전용
- * - /actuator/health 는 로드 밸런서/k8s liveness probe용으로 허용
- * - /api/v1/admin/** 는 운영에서 별도 ADMIN 역할 제한 필요
- *
- * 비밀값 외부화 (운영 필수):
- * - DB_USERNAME, DB_PASSWORD → 환경변수 또는 AWS Secrets Manager / Vault
- * - 현재 application.yml의 ${DB_PASSWORD:cashback_pass} 형태는 로컬/과제용
- * - CI/CD 파이프라인에서 환경변수 주입 또는 ConfigMap(k8s) 사용 권장
- *
- * 웹훅 보안 (추후 확장):
- * - 현재: 가맹점 URL로 단방향 발송
- * - 실운영: HMAC-SHA256 서명 헤더 추가 (X-Webhook-Signature: hmac_sha256(secret, payload))
- *   → 가맹점이 서명 검증으로 토스 서버 발송 확인 (위변조 방지)
- * =====================================================================
- */
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 @Configuration
 @EnableWebSecurity
+@EnableConfigurationProperties(SecurityConfig.AdminOperators.class)
 public class SecurityConfig {
 
+    private static final String ADMIN = "/api/v1/admin";
+    private static final String READ = "RECOVERY_READ";
+    private static final String REQUEST = "RECOVERY_REQUEST";
+    private static final String APPROVE = "RECOVERY_APPROVE";
+
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
-        http
-            // REST API → CSRF 토큰 불필요 (세션 없는 stateless)
-            .csrf(AbstractHttpConfigurer::disable)
+    @Order(1)
+    public SecurityFilterChain adminChain(HttpSecurity http, AdminOperators config) throws Exception {
+        var basic = new BasicAuthenticationEntryPoint();
+        basic.setRealmName("PG recovery");
+        basic.afterPropertiesSet();
 
-            // REST API → 세션 사용 안 함 (JWT 사용 시 필수)
-            .sessionManagement(session ->
-                    session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        var tokens = new CookieCsrfTokenRepository();
+        tokens.setCookiePath(ADMIN);
+        tokens.setCookieCustomizer(cookie -> cookie.httpOnly(true).sameSite("Strict"));
+        var csrf = new CsrfFilter(tokens);
+        csrf.setRequestHandler(new XorCsrfTokenRequestAttributeHandler());
+        var denied = new AccessDeniedHandlerImpl();
+        csrf.setAccessDeniedHandler((request, response, failure) -> {
+            if (SecurityContextHolder.getContext().getAuthentication() == null) {
+                basic.commence(request, response,
+                        new AuthenticationCredentialsNotFoundException(
+                                "Authentication required"));
+            } else {
+                denied.handle(request, response, failure);
+            }
+        });
 
-            .authorizeHttpRequests(auth -> auth
-                // [외부 차단] 메트릭/프로메테우스는 내부 모니터링 전용
-                // 실운영: IP 화이트리스트 또는 내부망 전용 포트(9090)로 분리 권장
-                .requestMatchers(
-                    "/actuator/prometheus",
-                    "/actuator/metrics",
-                    "/actuator/metrics/**"
-                ).denyAll()
+        http.securityMatcher(ADMIN, ADMIN + "/**");
+        if (config.requireHttps()) {
+            http.requiresChannel(channel -> channel.anyRequest().requiresSecure());
+        }
+        return http
+                .csrf(AbstractHttpConfigurer::disable)
+                .addFilterAfter(csrf, BasicAuthenticationFilter.class)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authenticationManager(new ProviderManager(adminAuthentication(config)))
+                .httpBasic(authentication -> authentication.authenticationEntryPoint(basic))
+                .exceptionHandling(errors -> errors.authenticationEntryPoint(basic))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, ADMIN + "/csrf").hasAnyAuthority(READ, REQUEST, APPROVE)
+                        .requestMatchers(HttpMethod.GET,
+                                ADMIN + "/payments/*/recovery-history",
+                                ADMIN + "/recoveries/failed",
+                                ADMIN + "/recoveries/approvals/*",
+                                ADMIN + "/recoveries/approvals/*/audit").hasAuthority(READ)
+                        .requestMatchers(HttpMethod.POST, ADMIN + "/payments/*/recover").hasAuthority(REQUEST)
+                        .requestMatchers(HttpMethod.POST,
+                                ADMIN + "/recoveries/approvals/*/approve").hasAuthority(APPROVE)
+                        .anyRequest().denyAll())
+                .build();
+    }
 
-                // [허용] 헬스체크 (로드 밸런서, k8s probe)
-                .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+    @Bean
+    @Order(2)
+    public SecurityFilterChain paymentChain(HttpSecurity http) throws Exception {
+        return http.csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                        .requestMatchers("/api/v1/**").permitAll()
+                        .anyRequest().denyAll())
+                .build();
+    }
 
-                // [허용] 결제 API (과제 특성상 인증 없이 공개)
-                // 운영: 가맹점 API 키 검증 헤더(Authorization: Bearer {apiKey}) 추가 필요
-                .requestMatchers("/api/v1/**").permitAll()
+    private DaoAuthenticationProvider adminAuthentication(AdminOperators config) {
+        Set<String> configuredNames = new HashSet<>();
+        var users = config.operators().stream().map(operator -> {
+            if (operator.username() == null || !operator.username().matches("[a-z0-9][a-z0-9._-]{0,63}")
+                    || !configuredNames.add(operator.username())) {
+                throw new IllegalArgumentException("Administrator usernames must be unique lowercase identifiers");
+            }
+            if (operator.passwordHash() == null
+                    || !operator.passwordHash().matches("\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}")) {
+                throw new IllegalArgumentException("Administrator credentials require a BCrypt password hash");
+            }
+            var authorities = operator.authorities();
+            if (authorities == null || authorities.isEmpty()
+                    || !Set.of(READ, REQUEST, APPROVE).containsAll(authorities)) {
+                throw new IllegalArgumentException("Administrator authorities must be configured explicitly");
+            }
+            return User.withUsername(operator.username()).password(operator.passwordHash())
+                    .authorities(authorities.toArray(String[]::new)).build();
+        }).toList();
 
-                // 그 외 미정의 경로는 차단
-                .anyRequest().denyAll()
-            );
+        var provider = new DaoAuthenticationProvider();
+        provider.setUserDetailsService(new InMemoryUserDetailsManager(users));
+        provider.setPasswordEncoder(new BCryptPasswordEncoder());
+        return provider;
+    }
 
-        return http.build();
+    @ConfigurationProperties(prefix = "cashback.admin")
+    public record AdminOperators(List<Operator> operators, Boolean requireHttps) {
+        public AdminOperators {
+            operators = operators == null ? List.of() : List.copyOf(operators);
+            requireHttps = requireHttps == null || requireHttps;
+        }
+
+        public record Operator(String username, String passwordHash, List<String> authorities) {
+            @Override
+            public String toString() {
+                return "Operator[username=" + username + ", authorities=" + authorities + "]";
+            }
+        }
     }
 }

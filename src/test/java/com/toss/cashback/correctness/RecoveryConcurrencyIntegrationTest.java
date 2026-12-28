@@ -1,5 +1,6 @@
 package com.toss.cashback.correctness;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
@@ -22,7 +23,13 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -40,6 +47,8 @@ import static org.mockito.Mockito.doAnswer;
         "spring.datasource.username=root",
         "spring.datasource.password=${PG_RECOVERY_RACE_MYSQL_PASSWORD}",
         "spring.jpa.hibernate.ddl-auto=update",
+        "cashback.admin.require-https=false",
+        "server.address=127.0.0.1",
         "redis.host=127.0.0.1",
         "redis.port=${PG_RECOVERY_RACE_REDIS_PORT:16383}",
         "lock.account.wait-seconds=15",
@@ -47,7 +56,21 @@ import static org.mockito.Mockito.doAnswer;
 })
 class RecoveryConcurrencyIntegrationTest {
 
+    private static final String ADMIN = "/api/v1/admin";
+    private static final String FIXTURE_PASSWORD = "disposable-recovery-race";
     private static final long GROSS = 10_000L;
+
+    @DynamicPropertySource
+    static void configureOperators(DynamicPropertyRegistry properties) {
+        String hash = new BCryptPasswordEncoder(4).encode(FIXTURE_PASSWORD);
+        properties.add("cashback.admin.operators[0].username", () -> "race-requester");
+        properties.add("cashback.admin.operators[0].password-hash", () -> hash);
+        properties.add("cashback.admin.operators[0].authorities[0]", () -> "RECOVERY_REQUEST");
+        properties.add("cashback.admin.operators[1].username", () -> "race-approver");
+        properties.add("cashback.admin.operators[1].password-hash", () -> hash);
+        properties.add("cashback.admin.operators[1].authorities[0]", () -> "RECOVERY_APPROVE");
+        properties.add("cashback.admin.operators[1].authorities[1]", () -> "RECOVERY_READ");
+    }
 
     @Autowired private PostProcessRecoveryScheduler scheduler;
     @Autowired private TestRestTemplate http;
@@ -63,6 +86,10 @@ class RecoveryConcurrencyIntegrationTest {
     @Test
     void automaticAndManualRecoveryCommitOneTransition() throws Exception {
         Fixture fixture = failedPayment();
+        String approval = requestApproval(fixture.transactionId());
+        var approver = http.withBasicAuth("race-approver", FIXTURE_PASSWORD);
+        var approve = new HttpEntity<Void>(csrfHeaders(approver));
+
         CountDownLatch firstInsideSettlement = new CountDownLatch(1);
         CountDownLatch secondInsideSettlement = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
@@ -82,10 +109,10 @@ class RecoveryConcurrencyIntegrationTest {
         try {
             var automatic = workers.submit(scheduler::recoverPostProcessFailed);
             assertThat(firstInsideSettlement.await(10, TimeUnit.SECONDS)).isTrue();
-            var manual = workers.submit(() -> http.postForEntity(
-                    "/api/v1/admin/payments/{id}/recover", null, String.class, fixture.transactionId()));
+            var manual = workers.submit(() -> approver.postForEntity(
+                    approval + "/approve", approve, JsonNode.class));
             try {
-                // On the baseline the manual request reaches the same creation path before release.
+                // Give the manual approver time to reach the held payment lock.
                 secondInsideSettlement.await(2, TimeUnit.SECONDS);
             } finally {
                 releaseFirst.countDown();
@@ -93,12 +120,14 @@ class RecoveryConcurrencyIntegrationTest {
             automatic.get(15, TimeUnit.SECONDS);
             var response = manual.get(15, TimeUnit.SECONDS);
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(response.getBody()).contains("NO_CHANGE");
+            assertThat(response.getBody().get("state").asText()).isEqualTo("FINISHED");
         } finally {
             releaseFirst.countDown();
             workers.shutdownNow();
         }
 
+        JsonNode audit = approver.getForObject(approval + "/audit", JsonNode.class);
+        assertThat(audit.get(2).get("type").asText()).as("persisted audit %s", audit).isEqualTo("NO_CHANGE");
         var history = attempts.findByPaymentTransactionIdOrderByAttemptedAtDesc(fixture.transactionId());
         assertAll(
                 () -> assertThat(creations.get()).as("entrances into settlement creation").isEqualTo(1),
@@ -122,8 +151,10 @@ class RecoveryConcurrencyIntegrationTest {
         }).when(settlementService).createSettlementRecord(
                 fixture.transactionId(), fixture.virtualId(), fixture.merchantId(), GROSS);
 
-        var manual = http.postForEntity(
-                "/api/v1/admin/payments/{id}/recover", null, String.class, fixture.transactionId());
+        String approval = requestApproval(fixture.transactionId());
+        var approver = http.withBasicAuth("race-approver", FIXTURE_PASSWORD);
+        var approve = new HttpEntity<Void>(csrfHeaders(approver));
+        var manual = approver.postForEntity(approval + "/approve", approve, JsonNode.class);
 
         assertAll(
                 () -> assertThat(manual.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR),
@@ -193,6 +224,27 @@ class RecoveryConcurrencyIntegrationTest {
                 () -> assertThat(balance(merchant)).isZero(),
                 () -> assertThat(payments.findByBankReference(reference).orElseThrow().getId()).isEqualTo(transactionId),
                 () -> assertThat(payments.findByFromAccountIdOrderByCreatedAtDesc(buyer)).hasSize(1));
+    }
+
+    private String requestApproval(long transactionId) {
+        var requester = http.withBasicAuth("race-requester", FIXTURE_PASSWORD);
+        var request = new HttpEntity<>("{\"reason\":\"POST_PROCESS_FAILURE\"}", csrfHeaders(requester));
+        var requested = requester.postForEntity(
+                ADMIN + "/payments/{id}/recover", request, JsonNode.class, transactionId);
+        assertThat(requested.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        return ADMIN + "/recoveries/approvals/" + requested.getBody().get("id").asLong();
+    }
+
+    private HttpHeaders csrfHeaders(TestRestTemplate operator) {
+        var response = operator.getForEntity(ADMIN + "/csrf", JsonNode.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode token = response.getBody();
+        String cookie = response.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0];
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set(HttpHeaders.COOKIE, cookie);
+        headers.set(token.get("headerName").asText(), token.get("token").asText());
+        return headers;
     }
 
     private void assertRecoveredOnce(Fixture fixture) {

@@ -462,3 +462,15 @@ AI가 바로 구현하지 않고 **조사 → 계획 → 사람 승인 → 구�
 - 제어 재현 결과: AI 후보 변경안 잔존 결함 **3건 → 0건**, 정책 위반 적용 **4건 → 0건**, tool-call 추적률 **100%**
 
 사용법과 수치의 측정 조건은 [AI 하네스 운영 가이드](docs/ai-harness/README.md)와 [AI 활용 경험 및 수치화](docs/ai-harness/AI_EXPERIENCE.md)에 정리했습니다.
+
+
+### 관리자 수동 복구
+
+수동 복구는 결제 당 승인 요청 하나를 저장합니다. 요청 권한은 `RECOVERY_REQUEST`, 승인 권한은 `RECOVERY_APPROVE`, 조회 권한은 `RECOVERY_READ`에 각각 부여합니다. 운영자 계정은 사람마다 별도 이름으로 만들고 권한과 BCrypt 해시를 배포 환경에서 주입합니다. 기본 설정에는 운영자 계정이 없습니다. HTTP Basic 자격 증명은 HTTPS 관리 경로에만 전달합니다.
+
+1. 해당 작업의 운영자 계정으로 `GET /api/v1/admin/csrf`에 인증합니다. 응답 쿠키와 응답 JSON의 `headerName`, `token`을 해당 계정의 POST에 함께 보냅니다.
+2. 요청자가 `POST /api/v1/admin/payments/{id}/recover`에 `{"reason":"POST_PROCESS_FAILURE"}`를 보냅니다. 서버는 202와 `Location`에 승인 요청 주소를 반환합니다.
+3. 별도 승인자가 `POST /api/v1/admin/recoveries/approvals/{id}/approve`를 호출합니다. 확정 전 중단되거나 실패한 실행은 최초 승인자가 같은 주소에서 재시도할 수 있습니다.
+4. 조회 권한으로 `GET /api/v1/admin/recoveries/approvals/{id}`에서 진행 상태를, 같은 주소의 `/audit`에서 승인 및 실행 결과를 확인합니다.
+
+운영 프로필 적용 전 [MySQL 변경 스크립트](ops/sql/05-admin-controls.sql)를 적용합니다. 운영자 설정 예시와 검증 범위는 [관리자 복구 검증](docs/verification/05-admin-controls.md)에 있습니다.
