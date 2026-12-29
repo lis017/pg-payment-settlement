@@ -14,6 +14,7 @@ import com.toss.cashback.domain.payment.recovery.entity.RecoveryResult;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryTriggerType;
 import com.toss.cashback.domain.payment.recovery.repository.RecoveryAttemptRepository;
 import com.toss.cashback.domain.payment.recovery.service.RecoveryService;
+import com.toss.cashback.domain.settlement.entity.SettlementStatus;
 import com.toss.cashback.domain.settlement.repository.SettlementRepository;
 import com.toss.cashback.domain.settlement.service.SettlementService;
 import com.toss.cashback.global.error.CustomException;
@@ -35,6 +36,7 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -77,6 +79,9 @@ class PaymentFacadeIntegrationTest {
 
     @Autowired
     private PaymentFacade paymentFacade;
+
+    @Autowired
+    private PaymentService paymentService;
 
     @Autowired
     private AccountRepository accountRepository;
@@ -149,6 +154,35 @@ class PaymentFacadeIntegrationTest {
                 .ownerName("테스트가맹점")
                 .balance(0L)
                 .build()).getId();
+    }
+
+    @Test
+    void settlementPersistsSuccessAndRejectsMovingThePaymentBackToPending() {
+        PaymentResponse response = paymentFacade.processPayment(
+                buildRequest(UUID.randomUUID().toString(), buyerAccountId, merchantAccountId, 100_000L));
+        Long paymentId = response.getTransactionId();
+        var record = settlementRepository.findByPaymentTransactionId(paymentId).get(0);
+        ReflectionTestUtils.setField(record, "expectedSettlementDate", LocalDate.now());
+        settlementRepository.saveAndFlush(record);
+
+        settlementService.processAllPendingSettlements();
+
+        assertThat(settlementRepository.findById(record.getId()).orElseThrow().getStatus())
+                .isEqualTo(SettlementStatus.SETTLED);
+        assertThat(transactionRepository.findById(paymentId).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatus.SUCCESS);
+        long merchantBalance = accountRepository.findById(merchantAccountId).orElseThrow().getBalance();
+        assertThat(merchantBalance).isPositive();
+
+        assertThatThrownBy(() -> paymentService.markTransactionPendingSettlement(paymentId))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("txId=" + paymentId + ", from=SUCCESS, to=PENDING_SETTLEMENT");
+        settlementService.processAllPendingSettlements();
+
+        assertThat(transactionRepository.findById(paymentId).orElseThrow().getStatus())
+                .isEqualTo(PaymentStatus.SUCCESS);
+        assertThat(accountRepository.findById(merchantAccountId).orElseThrow().getBalance())
+                .isEqualTo(merchantBalance);
     }
 
     @AfterEach

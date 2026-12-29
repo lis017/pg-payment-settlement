@@ -5,6 +5,7 @@ import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
@@ -40,6 +41,7 @@ import java.time.LocalDateTime;
     }
 )
 @Getter
+@Slf4j
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class PaymentTransaction {
 
@@ -94,17 +96,17 @@ public class PaymentTransaction {
 
     /** 1단계 완료: 구매자 출금 성공 + 가상계좌 보관 중. 정산 스케줄러가 처리할 예정 */
     public void markPendingSettlement() {
-        this.status = PaymentStatus.PENDING_SETTLEMENT;
+        transitionTo(PaymentStatus.PENDING_SETTLEMENT);
         this.failureReason = null;
     }
 
     /** 2단계 완료: 가맹점 정산 완료 → 결제 전체 완료. cashbackAmount는 이미 설정되어 있음 */
     public void markSuccess() {
-        this.status = PaymentStatus.SUCCESS;
+        transitionTo(PaymentStatus.SUCCESS);
     }
 
     public void markFailed(String reason) {
-        this.status = PaymentStatus.FAILED;
+        transitionTo(PaymentStatus.FAILED);
         this.failureReason = reason;
     }
 
@@ -125,7 +127,16 @@ public class PaymentTransaction {
      * 현재는 운영팀 알림(Slack/PagerDuty) + 수동 복구로 처리합니다.
      */
     public void markPostProcessFailed(String reason) {
-        this.status = PaymentStatus.POST_PROCESS_FAILED;
+        transitionTo(PaymentStatus.POST_PROCESS_FAILED);
         this.failureReason = reason;
+    }
+
+    private void transitionTo(PaymentStatus target) {
+        if (!status.allowsTransitionTo(target)) {
+            log.warn("Payment status transition rejected: txId={}, from={}, to={}", id, status, target);
+            throw new IllegalStateException(
+                    "Invalid payment status transition: txId=%s, from=%s, to=%s".formatted(id, status, target));
+        }
+        this.status = target;
     }
 }
