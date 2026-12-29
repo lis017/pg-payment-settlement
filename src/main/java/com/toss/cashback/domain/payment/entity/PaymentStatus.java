@@ -14,5 +14,16 @@ public enum PaymentStatus {
     PENDING_SETTLEMENT,    // 구매자 출금 완료 + 가상계좌 보관 중 (정산 스케줄러 대기)
     SUCCESS,               // 가맹점 정산 완료 (결제 전체 완료)
     FAILED,                // 비즈니스 예외로 인한 실패 (잔액 부족 등)
-    POST_PROCESS_FAILED    // 외부 승인 성공 후 내부 후처리(이체/정산등록) 실패 → 운영팀 수동 복구 필요
+    POST_PROCESS_FAILED;   // 외부 승인 성공 후 내부 후처리(이체/정산등록) 실패 → 운영팀 수동 복구 필요
+
+    boolean allowsTransitionTo(PaymentStatus target) {
+        return switch (this) {
+            case PENDING -> target == PENDING_SETTLEMENT || target == FAILED || target == POST_PROCESS_FAILED;
+            // Crash recovery can complete its request key after the payment is already awaiting settlement.
+            case PENDING_SETTLEMENT -> target == PENDING_SETTLEMENT || target == SUCCESS;
+            // Recovery can reconcile a payment whose settlement record is already settled.
+            case POST_PROCESS_FAILED -> target == PENDING_SETTLEMENT || target == SUCCESS;
+            case SUCCESS, FAILED -> false;
+        };
+    }
 }
