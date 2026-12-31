@@ -1,5 +1,7 @@
 package com.toss.cashback.domain.payment.service;
 
+import com.toss.cashback.domain.payment.audit.PaymentAuditEvent.Type;
+import com.toss.cashback.domain.payment.audit.PaymentAuditService;
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
@@ -36,6 +38,7 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class PaymentService {
+    private final PaymentAuditService paymentAudit;
 
     private final AccountRepository accountRepository;
     private final PaymentTransactionRepository transactionRepository;
@@ -109,6 +112,7 @@ public class PaymentService {
                             .build();
 
                     PaymentTransaction saved = transactionRepository.save(transaction);
+                    paymentAudit.record(saved.getId(), Type.TRANSFER_COMMITTED, saved.getId(), null, saved.getStatus());
                     log.info("[TX1] 구매자→가상계좌 이체 완료 - txId={}, from={}, virtualId={}, amount={}",
                             saved.getId(), fromAccountId, virtualAccountId, amount);
 

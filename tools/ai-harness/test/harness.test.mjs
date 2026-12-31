@@ -13,6 +13,7 @@ import {
   recordPrompt,
   startReview,
   submitPlan,
+  submitDirectRequestPlan,
   validatePlan,
   verifyAudit
 } from "../src/core.mjs";
@@ -124,6 +125,35 @@ test("human approval records its conversational source", () => {
   assert.equal(approved.approvedBy, "project-owner");
   assert.equal(approved.approvalSource, "user-chat");
   assert.match(log, /"approvalSource":"user-chat"/);
+});
+
+test("direct request records standing delegation and keeps the path gate", () => {
+  const root = fixture();
+  initialize(root, { traceId: "direct-request" });
+  const plan = ".ai-harness/plans/plan.json";
+  fs.writeFileSync(path.join(root, plan), JSON.stringify(validPlan({ allowedPaths: ["src/main/service.txt"] })));
+  const authorized = submitDirectRequestPlan(root, plan, "user-turn-123");
+  assert.equal(authorized.phase, "APPROVED");
+  assert.equal(authorized.approvalSource, "direct-user-request:user-turn-123");
+  const result = evaluateTool(root, {
+    tool_name: "Write", tool_input: { file_path: path.join(root, "docs", "readme.md") }
+  }, "implementer");
+  assert.equal(result.decision, "deny");
+});
+
+test("direct request rejects missing provenance, policy paths and production commands", () => {
+  const root = fixture();
+  initialize(root, { traceId: "direct-request-rejections" });
+  const plan = ".ai-harness/plans/plan.json";
+  assert.throws(() => submitDirectRequestPlan(root, plan), /request ID/);
+  fs.writeFileSync(path.join(root, plan), JSON.stringify(validPlan({
+    allowedPaths: ["tools/ai-harness/src/core.mjs"]
+  })));
+  assert.throws(() => submitDirectRequestPlan(root, plan, "user-turn-123"), /local product paths/);
+  fs.writeFileSync(path.join(root, plan), JSON.stringify(validPlan({
+    allowedPaths: ["src/main/service.txt"], tests: ["node --test; git push origin master"]
+  })));
+  assert.throws(() => submitDirectRequestPlan(root, plan, "user-turn-123"), /local test/);
 });
 
 test("implementer may write only an approved path", () => {

@@ -63,6 +63,9 @@ class PaymentServiceTest {
     @Mock
     private TransactionTemplate transactionTemplate;    // 실제 트랜잭션 불필요 - pass-through
 
+    @Mock
+    private com.toss.cashback.domain.payment.audit.PaymentAuditService paymentAudit;
+
     @InjectMocks
     private PaymentService paymentService;
 

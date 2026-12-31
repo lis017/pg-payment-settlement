@@ -1,5 +1,7 @@
 package com.toss.cashback.domain.settlement.service;
 
+import com.toss.cashback.domain.payment.audit.PaymentAuditEvent.Type;
+import com.toss.cashback.domain.payment.audit.PaymentAuditService;
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
@@ -39,6 +41,7 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class SettlementService {
+    private final PaymentAuditService paymentAudit;
 
     private final SettlementRepository settlementRepository;
     private final MerchantSettlementPolicyRepository policyRepository;
@@ -218,7 +221,9 @@ public class SettlementService {
                 }
                 record.markSettled();
 
+                var before = tx.getStatus();
                 tx.markSuccess();
+                paymentAudit.record(tx.getId(), Type.PAYOUT_COMMITTED, record.getId(), before, tx.getStatus());
 
                 return true;
             });

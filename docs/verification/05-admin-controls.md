@@ -32,3 +32,11 @@ Windows에서 `.\gradlew.bat test --tests '*AdminRecoverySecurityIntegrationTest
 자동 복구가 행을 잠근 동안 관리자가 승인하는 조건에서 웹 요청의 영속성 컨텍스트가 직전 승인 단계에서 읽은 상태를 재사용해 정산은 1건이었으나 자동·수동 시도가 각각 `SUCCESS`로 집계되고 수동 감사가 `APPLIED`로 기록되는 것을 재현했습니다. 각 트랜잭션의 첫 잠금 조회 전에 그 컨텍스트를 비운 뒤 같은 조건에서 자동 실행 성공 1건, 수동 `NO_CHANGE` 1건, 정산 레코드 1건을 확인했습니다. 경합 재현에는 `RecoveryConcurrencyIntegrationTest`를 사용합니다.
 
 MySQL 8.0.45의 별도 스키마에서 [MySQL 변경 스크립트](../../ops/sql/05-admin-controls.sql)를 적용해 두 테이블, 외래 키와 요청자·승인자 분리 제약을 확인했습니다. 배포를 되돌릴 때는 관리자 변경 경로를 차단하고 두 테이블의 이력을 보존합니다. 기존 바이너리로 복귀하는 경우 이전의 공개 관리 경로는 배포 경계에서 계속 차단해야 합니다.
+
+## 거래 ID로 감사 이력 조회
+
+GET /api/v1/admin/payments/{transactionId}/audit는 RECOVERY_READ 권한으로 거래 이벤트와 기존 관리자 복구 감사 이력을 반환한다. 각 배열은 ID 오름차순으로 최대 100건이다. 다음 페이지는 afterTransactionId와 afterAdminId에 각 배열의 마지막 ID를 전달한다. 거래 이벤트는 현재 일반 결제의 인증 주체를 추정하지 않고 SYSTEM으로 기록한다. 관리자 이벤트는 기존 인증 주체와 정형 사유를 사용한다.
+
+새 내부 이체, 요청 확정 경로의 정산 대기 전이, 가맹점 지급, 부분환불을 해당 업무 상태와 같은 트랜잭션에 기록한다. 관리자 복구 기록은 기존 테이블을 조회한다. 감사 쓰기에 실패하면 해당 내부 DB 단계도 롤백되어 기존 복구 경로로 다시 시도한다. 과거 거래에는 신규 거래 이벤트를 소급 생성하지 않는다. 원본 요청, 계좌번호, 멱등 키와 인증 정보는 신규 감사 행에 보관하지 않는다.
+
+배포 전 ops/sql/08-payment-audit.sql을 적용한다. 앱 롤백 시 기저 테이블과 감사 이력은 보존한다. 재현은 PaymentAuditIntegrationTest의 정상·중복·권한·장애 주입과 기존 AdminRecoverySecurityIntegrationTest를 실행한다.
