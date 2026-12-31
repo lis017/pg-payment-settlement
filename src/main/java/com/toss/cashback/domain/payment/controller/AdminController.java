@@ -1,5 +1,6 @@
 package com.toss.cashback.domain.payment.controller;
 
+import com.toss.cashback.domain.payment.audit.PaymentAuditService;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryApproval;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryAttempt;
 import com.toss.cashback.domain.payment.recovery.entity.RecoveryAuditEvent;
@@ -30,6 +31,14 @@ public class AdminController {
 
     private final RecoveryService recoveryService;
     private final RecoveryApprovalService approvals;
+    private final PaymentAuditService paymentAudit;
+
+    @GetMapping("/payments/{transactionId}/audit")
+    public PaymentAuditService.History getPaymentAudit(@PathVariable long transactionId,
+            @RequestParam(defaultValue = "0") long afterTransactionId,
+            @RequestParam(defaultValue = "0") long afterAdminId) {
+        return paymentAudit.history(transactionId, afterTransactionId, afterAdminId);
+    }
 
     @GetMapping("/csrf")
     public Map<String, String> csrf(CsrfToken token) {

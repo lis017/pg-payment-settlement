@@ -1,5 +1,7 @@
 package com.toss.cashback.domain.settlement.cancellation;
 
+import com.toss.cashback.domain.payment.audit.PaymentAuditEvent.Type;
+import com.toss.cashback.domain.payment.audit.PaymentAuditService;
 import com.toss.cashback.domain.account.entity.Account;
 import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.PaymentStatus;
@@ -23,6 +25,7 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class PartialRefundService {
+    private final PaymentAuditService paymentAudit;
     private final PaymentTransactionRepository payments;
     private final SettlementRepository settlements;
     private final PartialRefundRepository refunds;
@@ -86,9 +89,11 @@ public class PartialRefundService {
         pg.transferTo(buyer, amount);
 
         boolean deferred = settlement.getPayoutAmount() != null || settlement.getStatus() == SettlementStatus.SETTLED;
-        return refunds.save(new PartialRefund(paymentId, settlement.getId(), settlement.getMerchantAccountId(),
-                requestKey, amount, after.merchant() - before.merchant(), after.fee() - before.fee(),
-                after.vat() - before.vat(), deferred));
+        PartialRefund refund = refunds.save(new PartialRefund(paymentId, settlement.getId(),
+                settlement.getMerchantAccountId(), requestKey, amount, after.merchant() - before.merchant(),
+                after.fee() - before.fee(), after.vat() - before.vat(), deferred));
+        paymentAudit.record(paymentId, Type.REFUND_COMMITTED, refund.getId(), payment.getStatus(), payment.getStatus());
+        return refund;
     }
 
     private Allocation allocation(SettlementRecord settlement, long refundTotal) {

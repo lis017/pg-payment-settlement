@@ -1,5 +1,7 @@
 package com.toss.cashback.domain.payment.recovery.service;
 
+import com.toss.cashback.domain.payment.audit.PaymentAuditEvent.Type;
+import com.toss.cashback.domain.payment.audit.PaymentAuditService;
 import com.toss.cashback.domain.account.repository.AccountRepository;
 import com.toss.cashback.domain.payment.entity.IdempotencyStatus;
 import com.toss.cashback.domain.payment.entity.PaymentIdempotency;
@@ -34,6 +36,7 @@ import java.util.Objects;
 @Slf4j
 @RequiredArgsConstructor
 public class PaymentCrashRecoveryService {
+    private final PaymentAuditService paymentAudit;
     private static final int BATCH_SIZE = 100;
 
     private final PaymentIdempotencyRepository intents;
@@ -167,8 +170,10 @@ public class PaymentCrashRecoveryService {
             }
             settlements.createSettlementRecord(tx.getId(), tx.getVirtualAccountId(), tx.getToAccountId(), tx.getAmount());
         }
-        if (tx.getStatus() != PaymentStatus.SUCCESS) {
+        if (tx.getStatus() != PaymentStatus.SUCCESS && tx.getStatus() != PaymentStatus.PENDING_SETTLEMENT) {
+            PaymentStatus before = tx.getStatus();
             tx.markPendingSettlement();
+            paymentAudit.record(tx.getId(), Type.SETTLEMENT_READY, tx.getId(), before, tx.getStatus());
         }
         intent.complete(transactionId, tx.getAmount());
         return true;

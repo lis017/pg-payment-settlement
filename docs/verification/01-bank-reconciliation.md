@@ -9,3 +9,11 @@
 - 은행 모델은 동일한 MySQL 인스턴스의 독립 승인 테이블을 사용하는 모의 시스템이다. 앱 트랜잭션과 별도로 커밋하며 실제 은행 연결, 금융망 동작과 승인 서비스의 물리적 장애 격리는 이 실험 범위 밖이다.
 
 재현은 PowerShell에서 JAVA_TOOL_OPTIONS에 -Djava.net.preferIPv4Stack=true를 넣고 .\gradlew.bat --no-daemon test bootJar 를 실행한다. 대사를 잠시 비활성화하려면 cashback.reconciliation.cron에 "-"를 지정한다. 운영 배포 전에는 스키마 백업과 레거시 식별자 범위 확인이 필요하다. 롤백해도 대사·승인 이력을 삭제하지 않는다.
+
+## 외부 거래명세 대사
+
+운영자 조회 권한과 관리자 CSRF 토큰으로 POST /api/v1/admin/reconciliation/bank-statements에 multipart 형식의 file, from, until을 제출한다. 비교 기간은 PG 운영 시각인 Asia/Seoul의 로컬 시각으로 해석한다. 시작 시각을 포함하고 종료 시각은 제외한다. 최대 기간은 31일이다.
+
+UTF-8 명세의 첫 줄은 bankReference,accountId,amount,approvedAt이다. 각 행에 PG가 외부 기관에 전달한 은행 참조, 내부 출금 계좌의 매핑 ID, 원화 정수 금액, ISO 로컬 승인 시각을 넣는다. 최대 256 KiB와 외부·내부 각각 1,000건을 적용한다. 헤더만 있는 유효 명세도 업로드할 수 있다. 잘못된 필드, 중복 참조, 범위 초과는 전체 요청을 거부한다.
+
+참조와 조건이 맞으면 MATCHED, 명세의 참조를 내부 원장에서 찾지 못하면 MISSING_INTERNAL, 금액 또는 계좌가 다르면 TERMS_MISMATCH로 표시한다. NOT_IN_STATEMENT는 요청 기간에 기록된 내부 거래가 제출 파일에 없었다는 뜻이다. 지연 등록·기간 경계·불완전한 명세는 별도로 확인한다. 양 원장과 기존 대사 결과에 쓰지 않는다.

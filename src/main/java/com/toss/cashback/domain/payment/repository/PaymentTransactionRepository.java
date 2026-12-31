@@ -30,6 +30,16 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
 
     Optional<PaymentTransaction> findByBankReference(String bankReference);
 
+    List<PaymentTransaction> findAllByBankReferenceIn(java.util.Collection<String> references);
+
+    @Query("""
+            select tx from PaymentTransaction tx
+            where tx.bankReference is not null and tx.createdAt >= :from and tx.createdAt < :until
+            order by tx.id
+            """)
+    List<PaymentTransaction> findStatementPeriod(@Param("from") LocalDateTime from,
+            @Param("until") LocalDateTime until, Pageable page);
+
     @Query("select payment.bankReference from PaymentTransaction payment where payment.id = :id")
     Optional<String> findBankReferenceById(@Param("id") Long id);
 

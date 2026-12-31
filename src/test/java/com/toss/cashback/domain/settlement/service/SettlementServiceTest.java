@@ -85,6 +85,9 @@ class SettlementServiceTest {
     @Mock
     private SettlementPayoutAmounts payoutAmounts;
 
+    @Mock
+    private com.toss.cashback.domain.payment.audit.PaymentAuditService paymentAudit;
+
     @InjectMocks
     private SettlementService settlementService;
 

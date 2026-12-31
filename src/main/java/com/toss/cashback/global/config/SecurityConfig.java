@@ -78,9 +78,12 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, ADMIN + "/csrf").hasAnyAuthority(READ, REQUEST, APPROVE)
                         .requestMatchers(HttpMethod.GET,
                                 ADMIN + "/payments/*/recovery-history",
+                                ADMIN + "/payments/*/audit",
                                 ADMIN + "/recoveries/failed",
                                 ADMIN + "/recoveries/approvals/*",
                                 ADMIN + "/recoveries/approvals/*/audit").hasAuthority(READ)
+                        .requestMatchers(HttpMethod.POST,
+                                ADMIN + "/reconciliation/bank-statements").hasAuthority(READ)
                         .requestMatchers(HttpMethod.POST, ADMIN + "/payments/*/recover").hasAuthority(REQUEST)
                         .requestMatchers(HttpMethod.POST,
                                 ADMIN + "/recoveries/approvals/*/approve").hasAuthority(APPROVE)

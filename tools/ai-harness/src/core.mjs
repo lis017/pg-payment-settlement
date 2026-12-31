@@ -312,6 +312,28 @@ export function approvePlan(root = defaultRoot(), approvedBy, approvalSource = "
   return loadState(root);
 }
 
+// The local workflow operator supplies the current human turn ID from the host.
+export function submitDirectRequestPlan(root = defaultRoot(), planPath, requestId) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(requestId ?? "")) {
+    throw new Error("A direct user request ID from the current chat is required");
+  }
+  const relative = normalizeRelative(root, planPath);
+  const plan = JSON.parse(fs.readFileSync(path.join(root, relative), "utf8"));
+  validatePlan(plan);
+  const policy = loadPolicy(root);
+  const localPath = /^(?:(?:src\/(?:main|test)|docs)\/[A-Za-z0-9_./-]+|ops\/sql\/[0-9]{2}[-a-z0-9]*\.sql)$/;
+  if (plan.allowedPaths.some((file) => !localPath.test(file) || file.split("/").includes("..")
+        || matchesAny(file, policy.protectedPaths ?? []) || /(?:^|\/)(?:\.env[^/]*|application-prod\.[^/]+)$/.test(file))) {
+    throw new Error("Direct requests require concrete local product paths; policy and production configuration require explicit approval");
+  }
+  const localVerification = /^(?:(?:\.\\)?gradlew(?:\.bat)? (?:--no-daemon )?(?:test|bootJar)(?: (?:test|bootJar|--tests '[*A-Za-z0-9.$_]+'|--tests "[*A-Za-z0-9.$_]+"))*|node --test(?: [A-Za-z0-9_./-]+)*)$/;
+  if (!plan.tests.every((command) => localVerification.test(command))) {
+    throw new Error("Direct requests permit only local test and build commands");
+  }
+  submitPlan(root, relative);
+  return approvePlan(root, "standing-user-delegation", "direct-user-request:" + requestId);
+}
+
 export function startReview(root = defaultRoot()) {
   const state = loadState(root);
   if (!["APPROVED", "IMPLEMENTING"].includes(state.phase)) throw new Error(`Cannot review from ${state.phase}`);

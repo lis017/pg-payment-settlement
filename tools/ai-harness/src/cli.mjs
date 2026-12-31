@@ -11,6 +11,7 @@ import {
   recordFinding,
   startReview,
   submitPlan,
+  submitDirectRequestPlan,
   verifyAudit
 } from "./core.mjs";
 
@@ -34,6 +35,10 @@ try {
     case "submit":
       if (!args[0]) throw new Error("Usage: submit <plan.json>");
       print(submitPlan(root, args[0]));
+      break;
+    case "submit-request":
+      if (!args[0]) throw new Error("Usage: submit-request <plan.json> --request-id <user-turn-id>");
+      print(submitDirectRequestPlan(root, args[0], valueOf("--request-id")));
       break;
     case "approve":
       print(approvePlan(root, valueOf("--by"), valueOf("--source") ?? "local-cli"));
@@ -67,7 +72,7 @@ try {
       break;
     }
     default:
-      throw new Error("Commands: init | submit <plan.json> | approve --by <name> [--source <source>] | status | gate --role <role> --input <json> | review | finding --id <id> --severity <level> [--status open|resolved] | complete | audit | report");
+      throw new Error("Commands: init | submit <plan.json> | submit-request <plan.json> --request-id <user-turn-id> | approve --by <name> [--source <source>] | status | gate --role <role> --input <json> | review | finding --id <id> --severity <level> [--status open|resolved] | complete | audit | report");
   }
 } catch (error) {
   process.stderr.write(`${error.message}\n`);
